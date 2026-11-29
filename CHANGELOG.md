@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.3](https://github.com/eatingDream-antigravity-plugins/panel-kit/compare/v0.4.2...v0.4.3) (2026-11-29)
+
+
+### Bug Fixes
+
+* **panel:** resolve bridge theme/epoch races, module syntax validation, and responsive kit shell ([#18](https://github.com/eatingDream-antigravity-plugins/panel-kit/issues/18)) ([78c618f](https://github.com/eatingDream-antigravity-plugins/panel-kit/commit/78c618f517a734362a5183150cffdcbaf9992a68))
+
 ## [0.4.2](https://github.com/eatingDream-antigravity-plugins/panel-kit/compare/v0.4.1...v0.4.2) (2026-11-28)
 
 
