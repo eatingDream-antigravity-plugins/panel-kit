@@ -4,7 +4,7 @@
 
 **The shared toolkit behind these panels.**
 
-Panel Kit is the small bridge, theme, and build setup these plugins use to ship fast, dark-first sidebar panels under 64 KiB (65,536 B). Use it if you're building your own Antigravity panel and want it to feel native.
+Panel Kit is the small bridge, theme, and build setup these plugins use to ship fast, dark-first sidebar panels within the SEP-1865 10 MiB HTML resource limit. Use it if you're building your own Antigravity panel and want it to feel native.
 
 [Homepage](https://eatingdream.dev) · English | [简体中文](README.zh-CN.md) · [Releases](https://github.com/eatingDream-antigravity-plugins/panel-kit/releases) · [AI Guide](docs/ai-guide.md) · [`llms.txt`](llms.txt)
 
@@ -47,7 +47,7 @@ Panel Kit is the small bridge, theme, and build setup these plugins use to ship 
 | **Safe HTML Boot (`src/html_boot.rs`)** | File `(mtime, size)` template cache with `</script>` and `<!--` safe JSON escaping for embedded single-file panels. |
 | **Safe Test Guards (`src/test_guard.rs`)** | Compile-time test-mode blockers preventing unit tests from mutating displays, browsers, or live host state. |
 | **Lucid Indigo Theme & Bridge (`panel/tokens.css`, `panel/bridge.ts`)** | Dark/light Lucid Indigo tokens (`#0B0D12` / `#F8FAFD`, Cobalt `#6895FF` / `#2952CC`, `--bd` backdrop), strict parent PostMessage origin checks, 3-mode host theme sync (`system` / `light` / `dark`), and net RTT timing. |
-| **Browserless QA & i18n Gate (`panel/guard.ts`)** | Enforces `<= 64 KiB` (`65,536 B`, `56 KiB` warn) inline `<script>` / `<script type="module">` CSP bounds, Dark & Light Byte-0 SSR root locks, Lucid Indigo token checks, plus `checkI18nParity` and `checkEnNoCjk` for EN/ZH copy. |
+| **Browserless QA & i18n Gate (`panel/guard.ts`)** | Enforces `<= 10 MiB` (`10,485,760 B` SEP-1865 limit, `5 MiB` warn) inline `<script>` / `<script type="module">` CSP bounds, Dark & Light Byte-0 SSR root locks, Lucid Indigo token checks, plus `checkI18nParity` and `checkEnNoCjk` for EN/ZH copy. |
 
 ## Quick Start
 
@@ -69,7 +69,7 @@ npm ci --ignore-scripts && npm run typecheck && npm test
 **3 · Validate a built single-file panel HTML and EN/ZH copy**
 
 ```sh
-node panel/guard.ts ../clam-guard/panel/dist/panel.html --max-bytes 65536
+node panel/guard.ts ../clam-guard/panel/dist/panel.html --max-bytes 10485760
 node -e 'import("./panel/guard.ts").then(g => { g.assertI18nParity(en, zh); g.assertEnNoCjk(en); })'
 ```
 

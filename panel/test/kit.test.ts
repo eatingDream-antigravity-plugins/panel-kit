@@ -873,9 +873,9 @@ describe("agy-mcp-kit Panel QA Gate (guard.ts) & tokens.css", () => {
     });
     assert.equal(report.ok, true);
     assert.ok(report.bytes < DEFAULT_MAX_BYTES);
-    assert.equal(DEFAULT_MAX_BYTES, 65_536);
-    assert.equal(WARN_BYTES, 57_344);
-    assert.equal(HARD_MAX_BYTES, 65_536);
+    assert.equal(DEFAULT_MAX_BYTES, 10 * 1024 * 1024);
+    assert.equal(WARN_BYTES, 5 * 1024 * 1024);
+    assert.equal(HARD_MAX_BYTES, 10 * 1024 * 1024);
     assert.equal(FAMILY_TOKENS.length, 22);
     assert.equal(DARK_BG_HEX, "#0B0D12");
     assert.equal(LIGHT_BG_HEX, "#F8FAFD");
@@ -1023,19 +1023,29 @@ describe("agy-mcp-kit Panel QA Gate (guard.ts) & tokens.css", () => {
       assert.throws(() => assertPanelInvariants(html, opts), /Panel invariant gate failed/, label);
     }
 
-    // Warn threshold (57_344 / 56 KiB) vs hard threshold (65_536 / 64 KiB)
-    const warnPad = "a".repeat(57_500 - Buffer.byteLength(buildValidPanelHtml(), "utf8"));
+    // Explicit warn threshold vs hard threshold + default 10 MiB SEP-1865 limit
+    const warnPad = "a".repeat(8_000 - Buffer.byteLength(buildValidPanelHtml(), "utf8"));
     const warnRes = checkPanelInvariants(
-      buildValidPanelHtml({ bodyTag: `<body style="background:#0B0D12"><p>${warnPad}</p>` })
+      buildValidPanelHtml({ bodyTag: `<body style="background:#0B0D12"><p>${warnPad}</p>` }),
+      { warnBytes: 7_500, maxBytes: 12_000, hardMaxBytes: 12_000 }
     );
     assert.equal(warnRes.ok, true);
     assert.equal(warnRes.warnings.length, 1);
-    const overPad = "a".repeat(65_700 - Buffer.byteLength(buildValidPanelHtml(), "utf8"));
+    const overPad = "a".repeat(12_200 - Buffer.byteLength(buildValidPanelHtml(), "utf8"));
     const overRes = checkPanelInvariants(
-      buildValidPanelHtml({ bodyTag: `<body style="background:#0B0D12"><p>${overPad}</p>` })
+      buildValidPanelHtml({ bodyTag: `<body style="background:#0B0D12"><p>${overPad}</p>` }),
+      { warnBytes: 7_500, maxBytes: 12_000, hardMaxBytes: 12_000 }
     );
     assert.equal(overRes.ok, false);
     assert.match(overRes.errors[0], /hard size gate exceeded/);
+
+    const above64KRes = checkPanelInvariants(
+      buildValidPanelHtml({
+        bodyTag: `<body style="background:#0B0D12"><p>${"a".repeat(80_000)}</p>`,
+      })
+    );
+    assert.equal(above64KRes.ok, true, "80 KiB panel must pass default 10 MiB SEP-1865 limit");
+    assert.equal(above64KRes.warnings.length, 0);
 
     // CLI unknown --* flags must fail closed with exit code 2
     const guardPath = path.join(REPO_ROOT, "panel", "guard.ts");
