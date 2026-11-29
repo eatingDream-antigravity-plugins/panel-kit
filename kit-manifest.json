@@ -25,18 +25,18 @@
     },
     "panel/tokens.css": {
       "defaultDest": "panel/kit/tokens.css",
-      "sha256": "6f8217f8efb13f9ebcc2e229e1795c1ff7c7c9afe68be1ddf18aabd7eafcdfd9",
-      "bytes": 2852
+      "sha256": "0357c38f5c700628ada5e3564ef7ffb239d2251d4e97d0d0662e1d40d30d712e",
+      "bytes": 3090
     },
     "panel/bridge.ts": {
       "defaultDest": "panel/kit/bridge.ts",
-      "sha256": "542b5aa9dd2a085c8691f4cc8da383648240c5864d4adf01d7c7a658838700a3",
-      "bytes": 40457
+      "sha256": "e8368f803a19c8044a4a986847d2df3304efddc22744df853a51ce1081f20f3d",
+      "bytes": 40632
     },
     "panel/guard.ts": {
       "defaultDest": "panel/kit/guard.ts",
-      "sha256": "62db3749e9713a3fd77645606407df1dfcac31f698a4f70744e22d36175783f6",
-      "bytes": 26015
+      "sha256": "6fd038438a0703b809bcc4c90d31e534b35ec0488dcda9e169449e0b05a98036",
+      "bytes": 25774
     },
     "scripts/check_sanitized.sh": {
       "defaultDest": "scripts/check_sanitized.sh",

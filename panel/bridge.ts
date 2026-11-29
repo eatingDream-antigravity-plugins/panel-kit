@@ -729,8 +729,9 @@ export function App(
         delta.styles?.variables?.[BG_VAR] !== undefined ||
         delta.styles?.variables?.[VSCODE_BG_VAR] !== undefined);
     const nextHostTheme =
-      (deltaHasThemeSignal ? resolveHostTheme(delta as HostContext, doc, win) : null) ??
-      resolveHostTheme(ctx, doc, win);
+      (deltaHasThemeSignal
+        ? resolveHostTheme(delta as HostContext, doc, win) ?? resolvedHostTheme
+        : resolvedHostTheme) ?? resolveHostTheme(ctx, doc, win);
     const changedTheme =
       nextHostTheme !== null && nextHostTheme !== resolvedHostTheme ? nextHostTheme : null;
     if (nextHostTheme !== null) {
@@ -886,7 +887,8 @@ export function App(
         if (key === "host-context-changed") {
           const delta = params as Partial<HostContext>;
           hostCtx = mergeHostContext(hostCtx, delta);
-          const changedHostTheme = syncHostContext(hostCtx, delta);
+          const mergedCtx = hostCtx;
+          const changedHostTheme = syncHostContext(mergedCtx, delta);
           if (changedHostTheme && typeof self.onhostthemechanged === "function") {
             try {
               await self.onhostthemechanged(changedHostTheme);
@@ -896,7 +898,7 @@ export function App(
           }
           if (typeof self.onhostcontextchanged === "function") {
             try {
-              await self.onhostcontextchanged(params as Partial<HostContext>, hostCtx);
+              await self.onhostcontextchanged(params as Partial<HostContext>, mergedCtx);
             } catch {
               // Isolate user callback errors to prevent unhandledrejection.
             }
@@ -1128,6 +1130,9 @@ export function App(
             } catch {
               // Isolate user callback errors so connect() still completes cleanly.
             }
+          }
+          if (myEpoch !== connEpoch) {
+            throw new Error("Closed");
           }
           notification(`${UI_NOTIF_PREFIX}initialized`);
           startAutoResizeIfInline();

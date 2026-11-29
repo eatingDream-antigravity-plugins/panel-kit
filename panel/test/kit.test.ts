@@ -862,6 +862,129 @@ describe("agy-mcp-kit Panel Bridge (SEP-1865)", () => {
     assert.deepEqual(hostThemes, ["light", "dark", "light"]);
     app.close();
   });
+
+  it("preserves delta colorScheme across unrelated deltas (A5), snapshots mergedCtx across async callbacks (A7), and aborts connect if closed in onhostthemechanged (A6)", async () => {
+    // A5 & A7
+    const env = makeFakeEnv();
+    const observedCtxs: Array<{ delta: Record<string, unknown>; mergedTheme?: string; mergedColorScheme?: string; mergedWidth?: number }> = [];
+    let releaseFirstThemeCb!: () => void;
+    let firstThemeCbStarted = false;
+    const parent: BridgeTargetWindow = {
+      postMessage(rawMsg: unknown) {
+        const msg = rawMsg as { method?: string; id?: number };
+        if (msg.method === "ui/initialize") {
+          setImmediate(() =>
+            env.win.emit("message", {
+              source: parent,
+              origin: "https://agy.host",
+              data: {
+                jsonrpc: "2.0",
+                id: msg.id,
+                result: {
+                  protocolVersion: LATEST_PROTOCOL_VERSION,
+                  hostCapabilities: { serverTools: {} },
+                  hostContext: { theme: "dark" },
+                },
+              },
+            })
+          );
+        }
+      },
+    };
+    env.win.parent = parent;
+    const app = App({ name: "race-fix", version: "0.4.3" }, {}, { window: env.win, document: env.doc });
+    await app.connect();
+    assert.equal(app.getResolvedHostTheme(), "dark");
+
+    app.onhostthemechanged = async () => {
+      if (!firstThemeCbStarted) {
+        firstThemeCbStarted = true;
+        await new Promise<void>((resolve) => {
+          releaseFirstThemeCb = resolve;
+        });
+      }
+    };
+    app.onhostcontextchanged = (delta, merged) => {
+      observedCtxs.push({
+        delta: delta as Record<string, unknown>,
+        mergedTheme: merged.theme,
+        mergedColorScheme: merged.colorScheme,
+        mergedWidth: merged.containerDimensions?.width ?? undefined,
+      });
+    };
+
+    // Delta 1 updates colorScheme -> light (while hostCtx still retains theme: "dark")
+    env.win.emit("message", {
+      source: parent,
+      origin: "https://agy.host",
+      data: {
+        jsonrpc: "2.0",
+        method: "ui/notifications/host-context-changed",
+        params: { colorScheme: "light" },
+      },
+    });
+    await new Promise((r) => setImmediate(r));
+    assert.equal(app.getResolvedHostTheme(), "light");
+    assert.equal(env.attrs.get("data-theme"), "light");
+
+    // Delta 2 (unrelated containerDimensions) arrives BEFORE Delta 1's onhostthemechanged resolves!
+    env.win.emit("message", {
+      source: parent,
+      origin: "https://agy.host",
+      data: {
+        jsonrpc: "2.0",
+        method: "ui/notifications/host-context-changed",
+        params: { containerDimensions: { width: 420 } },
+      },
+    });
+    await new Promise((r) => setImmediate(r));
+    // A5: Unrelated delta must NOT revert resolvedHostTheme or DOM back to stale ctx.theme ("dark")
+    assert.equal(app.getResolvedHostTheme(), "light");
+    assert.equal(env.attrs.get("data-theme"), "light");
+
+    releaseFirstThemeCb();
+    await new Promise((r) => setImmediate(r));
+    const firstObserved = observedCtxs.find((o) => "colorScheme" in o.delta);
+    assert.ok(firstObserved);
+    assert.equal(firstObserved.mergedColorScheme, "light");
+    assert.equal(firstObserved.mergedWidth, undefined, "A7: Delta 1 must receive its own mergedCtx snapshot without Delta 2's containerDimensions");
+    app.close();
+
+    // A6: close() inside onhostthemechanged during connect() must abort connect() cleanly
+    const env2 = makeFakeEnv();
+    const sent2: Array<{ method?: string }> = [];
+    const parent2: BridgeTargetWindow = {
+      postMessage(rawMsg: unknown) {
+        const msg = rawMsg as { method?: string; id?: number };
+        sent2.push(msg);
+        if (msg.method === "ui/initialize") {
+          setImmediate(() =>
+            env2.win.emit("message", {
+              source: parent2,
+              origin: "https://agy.host",
+              data: {
+                jsonrpc: "2.0",
+                id: msg.id,
+                result: {
+                  protocolVersion: LATEST_PROTOCOL_VERSION,
+                  hostCapabilities: { serverTools: {} },
+                  hostContext: { theme: "light" },
+                },
+              },
+            })
+          );
+        }
+      },
+    };
+    env2.win.parent = parent2;
+    const app2 = App({ name: "close-in-cb", version: "0.4.3" }, {}, { window: env2.win, document: env2.doc });
+    app2.onhostthemechanged = async () => {
+      app2.close();
+    };
+    await assert.rejects(() => app2.connect(), /Closed/);
+    assert.equal(app2.isConnected(), false);
+    assert.equal(sent2.some((m) => m.method === "ui/notifications/initialized"), false);
+  });
 });
 
 describe("agy-mcp-kit Panel QA Gate (guard.ts) & tokens.css", () => {
@@ -890,6 +1013,8 @@ describe("agy-mcp-kit Panel QA Gate (guard.ts) & tokens.css", () => {
     assert.match(TOKENS_CSS, /\.boot-frame\b/);
     assert.match(TOKENS_CSS, /\.boot-bar\b/);
     assert.match(TOKENS_CSS, /\.boot-dot\b/);
+    assert.match(TOKENS_CSS, /--kit-max:\s*1360px\b/);
+    assert.match(TOKENS_CSS, /\.kit-shell\b/);
 
     // <script type="module"> (including top-level await & export) MUST pass for non-blocking Frame-0 paint
     assert.equal(
@@ -978,10 +1103,15 @@ describe("agy-mcp-kit Panel QA Gate (guard.ts) & tokens.css", () => {
       ["commented dark meta lock", buildValidPanelHtml({ metaTag: '<!-- <meta name="color-scheme" content="dark"> -->' }), {}],
       ["missing dark body lock", buildValidPanelHtml({ bodyTag: "<body>" }), {}],
       ["invalid data-theme value", buildValidPanelHtml({ htmlTag: '<html data-theme="system" style="background:#0B0D12;color-scheme:dark">' }), {}],
+      ["uppercase LIGHT data-theme value", buildValidPanelHtml({ htmlTag: '<html data-theme="LIGHT" style="background:#F8FAFD;color-scheme:light">', metaTag: '<meta name="color-scheme" content="light">', bodyTag: '<body style="background:#F8FAFD">' }), {}],
       ["light style without data-theme=light", buildValidPanelHtml({ htmlTag: '<html style="background:#F8FAFD;color-scheme:light">', metaTag: '<meta name="color-scheme" content="light">', bodyTag: '<body style="background:#F8FAFD">' }), {}],
       ["light data-theme with dark meta", buildValidPanelHtml({ htmlTag: '<html data-theme="light" style="background:#F8FAFD;color-scheme:light">', metaTag: '<meta name="color-scheme" content="dark">', bodyTag: '<body style="background:#F8FAFD">' }), {}],
       ["light data-theme with dark body", buildValidPanelHtml({ htmlTag: '<html data-theme="light" style="background:#F8FAFD;color-scheme:light">', metaTag: '<meta name="color-scheme" content="light">', bodyTag: '<body style="background:#0B0D12">' }), {}],
       ["unsupported script type", buildValidPanelHtml({ scriptBlock: '<script type="text/plain">const x=1;</script>' }), {}],
+      ["whitespace-padded module script type", buildValidPanelHtml({ scriptBlock: '<script type=" module ">const x=1;</script>' }), {}],
+      ["module script missing export", buildValidPanelHtml({ scriptBlock: '<script type="module">export { missing };</script>' }), {}],
+      ["module script duplicate export default", buildValidPanelHtml({ scriptBlock: '<script type="module">export default 1; export default 2;</script>' }), {}],
+      ["module script await identifier", buildValidPanelHtml({ scriptBlock: '<script type="module">const await = 1;</script>' }), {}],
       ["module script top-level return", buildValidPanelHtml({ scriptBlock: '<script type="module">await Promise.resolve(1); return 2;</script>' }), {}],
       ["prefers-color-scheme", buildValidPanelHtml({ css: `${TOKENS_CSS}\n@media(prefers-color-scheme:light){body{color:#000}}` }), {}],
       ["opacity:0 keyframe", buildValidPanelHtml({ css: `${TOKENS_CSS}\n@keyframes fade{from{opacity:0}to{opacity:1}}` }), {}],
