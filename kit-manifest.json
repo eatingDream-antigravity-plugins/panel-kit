@@ -15,8 +15,8 @@
     },
     "src/html_boot.rs": {
       "defaultDest": "src/kit/html_boot.rs",
-      "sha256": "bdff5f1b4c4fae9fe72250a6ea2074bcd1767b591feb1980dd8dfc219201e9b4",
-      "bytes": 18662
+      "sha256": "4709b54be6f8e6293c962683816c8338feb3514c0df27109114d0dd9801f6944",
+      "bytes": 18666
     },
     "src/test_guard.rs": {
       "defaultDest": "src/kit/test_guard.rs",
@@ -35,8 +35,8 @@
     },
     "panel/guard.ts": {
       "defaultDest": "panel/kit/guard.ts",
-      "sha256": "c2a42d8d8b85979fd77fa2c21842c2987dc63a8da26a6c152f8f4b5f8454cc80",
-      "bytes": 25980
+      "sha256": "62db3749e9713a3fd77645606407df1dfcac31f698a4f70744e22d36175783f6",
+      "bytes": 26015
     },
     "scripts/check_sanitized.sh": {
       "defaultDest": "scripts/check_sanitized.sh",

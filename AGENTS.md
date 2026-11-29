@@ -26,6 +26,6 @@ cargo +1.75.0 check --locked --all-targets
 
 - Keep runtime dependencies minimal (`serde`, `serde_json`) with zero outbound network calls in Rust or `panel/` code.
 - Run `./scripts/sync-kit.sh --update-manifest` after editing any canonical synced file listed in `kit-manifest.json`, and verify `bash scripts/sync-kit.sh --check-manifest` passes.
-- Keep `panel/bridge.ts` strict on `ev.source === window.parent` and locked `targetOrigin`; keep `panel/guard.ts` enforcing `<= 64 KiB` (`65536 B`) single-script CSP and EN/ZH parity (`checkI18nParity`, `checkEnNoCjk`).
+- Keep `panel/bridge.ts` strict on `ev.source === window.parent` and locked `targetOrigin`; keep `panel/guard.ts` enforcing `<= 10 MiB` (`10,485,760 B` SEP-1865 limit; `5 MiB` warn) single-script CSP and EN/ZH parity (`checkI18nParity`, `checkEnNoCjk`).
 - Keep `src/test_guard.rs` blocking live OS, display, browser, or billed cloud side effects during tests (`AGY_TEST_GUARD_DENY=1`).
 - Never commit personal paths, tokens, or emails (`./scripts/check_sanitized.sh` must exit 0).

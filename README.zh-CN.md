@@ -4,7 +4,7 @@
 
 **这些侧边栏面板背后的共享套件。**
 
-Panel Kit 是这组插件共用的桥接层、主题令牌与构建校验套件，用来将打包体积控制在 64 KiB（65,536 B）以内、深色优先、零白屏闪烁的侧边栏面板。如果你也在开发自己的 Antigravity 面板，想让它用起来像原生组件一样顺手，可以直接接入这套工具。
+Panel Kit 是这组插件共用的桥接层、主题令牌与构建校验套件，用于构建深色优先、零白屏闪烁并符合 SEP-1865 10 MiB 资源上限的侧边栏面板。如果你也在开发自己的 Antigravity 面板，想让它用起来像原生组件一样顺手，可以直接接入这套工具。
 
 [主页](https://eatingdream.dev) · [English](README.md) | 简体中文 · [Releases](https://github.com/eatingDream-antigravity-plugins/panel-kit/releases) · [AI 指南](docs/ai-guide.md) · [`llms.txt`](llms.txt)
 
@@ -47,7 +47,7 @@ Panel Kit 是这组插件共用的桥接层、主题令牌与构建校验套件�
 | **安全 HTML 注入（`src/html_boot.rs`）** | 基于 `(mtime, size)` 的模板缓存，并对 `</script>` 与 `<!--` 做安全 JSON 转义。 |
 | **零副作用测试护栏（`src/test_guard.rs`）** | 编译期测试模式拒绝器，防止单元测试意外改动屏幕、浏览器或真实宿主机状态。 |
 | **静夜靛蓝主题与桥接（`panel/tokens.css`、`panel/bridge.ts`）** | 深浅色静夜靛蓝令牌（`#0B0D12` / `#F8FAFD`，钴蓝 `#6895FF` / `#2952CC`，`--bd` 遮罩）、严格父窗口 PostMessage 校验、三态宿主主题同步（`system` / `light` / `dark`）与净 RTT 测量。 |
-| **无浏览器 QA 与 i18n 门禁（`panel/guard.ts`）** | 强制 `<= 64 KiB`（`65,536 B`，`56 KiB` 预警）内联 `<script>` / `<script type="module">` CSP 预算、深浅色首字节 SSR 锁定与令牌检查，并提供 `checkI18nParity` 与 `checkEnNoCjk` 中英文文案校验。 |
+| **无浏览器 QA 与 i18n 门禁（`panel/guard.ts`）** | 强制 `<= 10 MiB`（`10,485,760 B` SEP-1865 上限，`5 MiB` 预警）内联 `<script>` / `<script type="module">` CSP 检查、深浅色首字节 SSR 锁定与令牌检查，并提供 `checkI18nParity` 与 `checkEnNoCjk` 中英文文案校验。 |
 
 ## 快速开始
 
@@ -69,7 +69,7 @@ npm ci --ignore-scripts && npm run typecheck && npm test
 **3 · 校验编译后的单文件 `panel.html` 与中英文文案**
 
 ```sh
-node panel/guard.ts ../clam-guard/panel/dist/panel.html --max-bytes 65536
+node panel/guard.ts ../clam-guard/panel/dist/panel.html --max-bytes 10485760
 node -e 'import("./panel/guard.ts").then(g => { g.assertI18nParity(en, zh); g.assertEnNoCjk(en); })'
 ```
 

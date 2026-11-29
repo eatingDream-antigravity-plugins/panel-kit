@@ -11,8 +11,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::UNIX_EPOCH;
 
-/// Maximum disk HTML template size accepted by [`HtmlLoader::load`] (4 MiB).
-const MAX_TEMPLATE_BYTES: u64 = 4 * 1024 * 1024;
+/// Maximum disk HTML template size accepted by [`HtmlLoader::load`] (10 MiB).
+const MAX_TEMPLATE_BYTES: u64 = 10 * 1024 * 1024;
 
 /// Pre-split HTML template ready for fast boot-script injection.
 #[derive(Debug, Clone)]
@@ -272,7 +272,7 @@ impl HtmlLoader {
     /// and falling back to the embedded template if no readable override exists.
     ///
     /// Opens each candidate file once and inspects `file.metadata()` on the open descriptor with
-    /// a `4 MiB` upper bound to avoid metadata/read path-swap TOCTOU races.
+    /// a `10 MiB` upper bound to avoid metadata/read path-swap TOCTOU races.
     pub fn load(&self) -> Arc<CompiledTemplate> {
         for path in &self.candidate_paths {
             let Ok(file) = fs::File::open(path) else {
@@ -499,7 +499,7 @@ mod tests {
         }
         assert!(is_safe_js_identifier("__APP_BOOT__"));
 
-        // Oversized (> 4 MiB) candidate falls back cleanly to embedded template
+        // Oversized (> 10 MiB) candidate falls back cleanly to embedded template
         let big_path = std::env::temp_dir().join(format!(
             "agy-kit-oversized-{}-{ts}.html",
             std::process::id()
