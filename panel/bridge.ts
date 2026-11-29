@@ -700,6 +700,7 @@ export function App(
   let nextId = 1;
   let initOk = false;
   let connEpoch = 0;
+  let themeOrLocaleSeq = 0;
   let connPromise: Promise<void> | null = null;
   let retryTimer: ReturnType<typeof setTimeout> | null = null;
   let retryCancel: (() => void) | null = null;
@@ -730,7 +731,9 @@ export function App(
         delta.styles?.variables?.[VSCODE_BG_VAR] !== undefined);
     const nextHostTheme =
       (deltaHasThemeSignal
-        ? resolveHostTheme(delta as HostContext, doc, win) ?? resolvedHostTheme
+        ? resolveHostTheme(delta as HostContext, doc, win) ??
+          resolveHostTheme(ctx, doc, win) ??
+          resolvedHostTheme
         : resolvedHostTheme) ?? resolveHostTheme(ctx, doc, win);
     const changedTheme =
       nextHostTheme !== null && nextHostTheme !== resolvedHostTheme ? nextHostTheme : null;
@@ -885,10 +888,19 @@ export function App(
       if (method.startsWith(UI_NOTIF_PREFIX)) {
         const key = method.slice(UI_NOTIF_PREFIX.length);
         if (key === "host-context-changed") {
+          const myEpoch = connEpoch;
           const delta = params as Partial<HostContext>;
           hostCtx = mergeHostContext(hostCtx, delta);
           const mergedCtx = hostCtx;
           const changedHostTheme = syncHostContext(mergedCtx, delta);
+          if (
+            changedHostTheme ||
+            delta?.locale !== undefined ||
+            delta?.language !== undefined
+          ) {
+            themeOrLocaleSeq += 1;
+          }
+          const myThemeOrLocaleSeq = themeOrLocaleSeq;
           if (changedHostTheme && typeof self.onhostthemechanged === "function") {
             try {
               await self.onhostthemechanged(changedHostTheme);
@@ -896,6 +908,7 @@ export function App(
               // Isolate user callback errors to prevent unhandledrejection.
             }
           }
+          if (myThemeOrLocaleSeq !== themeOrLocaleSeq || myEpoch !== connEpoch) return;
           if (typeof self.onhostcontextchanged === "function") {
             try {
               await self.onhostcontextchanged(params as Partial<HostContext>, mergedCtx);
