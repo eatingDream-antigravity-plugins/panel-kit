@@ -589,11 +589,7 @@ function classifyThemeToken(raw: unknown): DocumentTheme | null {
   return null;
 }
 
-/**
- * Resolves Antigravity's live host theme from `ctx.theme`, `ctx.colorScheme`, `ctx.appearance`,
- * `--color-background-primary`, or `--vscode-editor-background` (never OS `prefers-color-scheme`).
- */
-export function resolveHostTheme(
+function resolveHostThemeSignal(
   ctx: HostContext | null | undefined,
   doc: BridgeDocLike | null = typeof document !== "undefined" ? document : null,
   win: BridgeWindowLike | null = typeof window !== "undefined" ? window : null
@@ -604,7 +600,39 @@ export function resolveHostTheme(
     if (classified) return classified;
   }
   const vars = ctx.styles?.variables;
-  const candidates: unknown[] = [vars?.[BG_VAR], vars?.[VSCODE_BG_VAR]];
+  for (const cand of [vars?.[BG_VAR], vars?.[VSCODE_BG_VAR]]) {
+    const lum = parseColorLum(cand, doc, win);
+    if (lum !== null) return lum < 0.45 ? "dark" : "light";
+  }
+  return null;
+}
+
+function hasThemeSignal(delta: Partial<HostContext> | null | undefined): boolean {
+  return (
+    delta !== undefined &&
+    delta !== null &&
+    typeof delta === "object" &&
+    (delta.theme !== undefined ||
+      delta.colorScheme !== undefined ||
+      delta.appearance !== undefined ||
+      delta.styles?.variables?.[BG_VAR] !== undefined ||
+      delta.styles?.variables?.[VSCODE_BG_VAR] !== undefined)
+  );
+}
+
+/**
+ * Resolves Antigravity's live host theme from `ctx.theme`, `ctx.colorScheme`, `ctx.appearance`,
+ * `--color-background-primary`, or `--vscode-editor-background` (never OS `prefers-color-scheme`).
+ */
+export function resolveHostTheme(
+  ctx: HostContext | null | undefined,
+  doc: BridgeDocLike | null = typeof document !== "undefined" ? document : null,
+  win: BridgeWindowLike | null = typeof window !== "undefined" ? window : null
+): DocumentTheme | null {
+  const signal = resolveHostThemeSignal(ctx, doc, win);
+  if (signal) return signal;
+  if (!ctx || typeof ctx !== "object") return null;
+  const candidates: unknown[] = [];
   const view =
     win ??
     (doc as BridgeDocument | null)?.defaultView ??
@@ -700,6 +728,7 @@ export function App(
   let nextId = 1;
   let initOk = false;
   let connEpoch = 0;
+  let themeOrLocaleSeq = 0;
   let connPromise: Promise<void> | null = null;
   let retryTimer: ReturnType<typeof setTimeout> | null = null;
   let retryCancel: (() => void) | null = null;
@@ -719,18 +748,12 @@ export function App(
     if (styles?.css?.fonts) {
       applyHostFonts(styles.css.fonts, doc);
     }
-    const deltaHasThemeSignal =
-      delta !== undefined &&
-      delta !== null &&
-      typeof delta === "object" &&
-      (delta.theme !== undefined ||
-        delta.colorScheme !== undefined ||
-        delta.appearance !== undefined ||
-        delta.styles?.variables?.[BG_VAR] !== undefined ||
-        delta.styles?.variables?.[VSCODE_BG_VAR] !== undefined);
+    const deltaHasThemeSignal = hasThemeSignal(delta);
     const nextHostTheme =
       (deltaHasThemeSignal
-        ? resolveHostTheme(delta as HostContext, doc, win) ?? resolvedHostTheme
+        ? resolveHostThemeSignal(delta as HostContext, doc, win) ??
+          resolveHostThemeSignal(ctx, doc, win) ??
+          resolvedHostTheme
         : resolvedHostTheme) ?? resolveHostTheme(ctx, doc, win);
     const changedTheme =
       nextHostTheme !== null && nextHostTheme !== resolvedHostTheme ? nextHostTheme : null;
@@ -885,10 +908,20 @@ export function App(
       if (method.startsWith(UI_NOTIF_PREFIX)) {
         const key = method.slice(UI_NOTIF_PREFIX.length);
         if (key === "host-context-changed") {
+          const myEpoch = connEpoch;
           const delta = params as Partial<HostContext>;
           hostCtx = mergeHostContext(hostCtx, delta);
           const mergedCtx = hostCtx;
           const changedHostTheme = syncHostContext(mergedCtx, delta);
+          if (
+            changedHostTheme ||
+            hasThemeSignal(delta) ||
+            delta?.locale !== undefined ||
+            delta?.language !== undefined
+          ) {
+            themeOrLocaleSeq += 1;
+          }
+          const myThemeOrLocaleSeq = themeOrLocaleSeq;
           if (changedHostTheme && typeof self.onhostthemechanged === "function") {
             try {
               await self.onhostthemechanged(changedHostTheme);
@@ -896,6 +929,7 @@ export function App(
               // Isolate user callback errors to prevent unhandledrejection.
             }
           }
+          if (myThemeOrLocaleSeq !== themeOrLocaleSeq || myEpoch !== connEpoch) return;
           if (typeof self.onhostcontextchanged === "function") {
             try {
               await self.onhostcontextchanged(params as Partial<HostContext>, mergedCtx);

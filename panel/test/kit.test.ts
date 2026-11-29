@@ -1472,4 +1472,105 @@ describe("agy-mcp-kit Sync & Drift Tooling (scripts/sync-kit.sh)", () => {
       fs.rmSync(tmpRepo, { recursive: true, force: true });
     }
   });
+
+  it("bridge syncHostContext resolves merged colorScheme on theme=system delta and drops stale async hostcontext callbacks", async () => {
+    const env = makeFakeEnv();
+    const parent: BridgeTargetWindow = {
+      postMessage(rawMsg: unknown, origin: string) {
+        const msg = rawMsg as { method?: string; id?: number };
+        env.sentToParent.push({ msg: msg as Record<string, unknown>, origin });
+        if (msg.method === "ui/initialize") {
+          setImmediate(() =>
+            env.win.emit("message", {
+              source: parent,
+              origin: "https://host.example",
+              data: {
+                jsonrpc: "2.0",
+                id: msg.id,
+                result: {
+                  protocolVersion: LATEST_PROTOCOL_VERSION,
+                  hostCapabilities: { serverTools: {} },
+                  hostContext: { theme: "dark", colorScheme: "light", locale: "en" },
+                },
+              },
+            })
+          );
+        }
+      },
+    };
+    env.win.parent = parent;
+    env.win.getComputedStyle = () => ({
+      getPropertyValue: (name: string) => (name === "--color-background-primary" ? "#0B0D12" : ""),
+    });
+    const app = App({ name: "ctx-seq", version: "0.4.4" }, {}, { window: env.win, document: env.doc });
+    const ctxEvents: string[] = [];
+    let releaseFirstTheme!: () => void;
+    let themeCall = 0;
+    app.onhostthemechanged = async () => {
+      themeCall += 1;
+      if (themeCall === 2) {
+        await new Promise<void>((r) => {
+          releaseFirstTheme = r;
+        });
+      }
+    };
+    app.onhostcontextchanged = (_delta, fullCtx) => {
+      ctxEvents.push(`${String(fullCtx?.locale)}:${String(fullCtx?.theme)}`);
+    };
+
+    await app.connect();
+    assert.equal(app.getResolvedHostTheme(), "dark");
+
+    // 1. Delta theme:"system" clears explicit theme -> must resolve merged colorScheme:"light" instead of keeping stale "dark"
+    env.win.emit("message", {
+      source: parent,
+      origin: "https://host.example",
+      data: {
+        jsonrpc: "2.0",
+        method: "ui/notifications/host-context-changed",
+        params: { theme: "system" },
+      },
+    });
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(app.getResolvedHostTheme(), "light");
+
+    // 2. While first onhostthemechanged is suspended, newer locale update arrives -> stale #1 must NOT fire onhostcontextchanged
+    env.win.emit("message", {
+      source: parent,
+      origin: "https://host.example",
+      data: {
+        jsonrpc: "2.0",
+        method: "ui/notifications/host-context-changed",
+        params: { locale: "zh-CN", theme: "dark" },
+      },
+    });
+    await new Promise((r) => setTimeout(r, 10));
+    releaseFirstTheme();
+    await new Promise((r) => setTimeout(r, 10));
+    assert.deepEqual(ctxEvents, ["zh-CN:dark"]);
+
+    // 3. Same-theme delta while onhostthemechanged is suspended must also drop stale callback
+    let releaseThirdTheme!: () => void;
+    app.onhostthemechanged = async () => {
+      await new Promise<void>((r) => {
+        releaseThirdTheme = r;
+      });
+    };
+    env.win.emit("message", {
+      source: parent,
+      origin: "https://host.example",
+      data: { jsonrpc: "2.0", method: "ui/notifications/host-context-changed", params: { theme: "light", locale: "en" } },
+    });
+    await new Promise((r) => setTimeout(r, 10));
+    env.win.emit("message", {
+      source: parent,
+      origin: "https://host.example",
+      data: { jsonrpc: "2.0", method: "ui/notifications/host-context-changed", params: { theme: "light", locale: "fr" } },
+    });
+    await new Promise((r) => setTimeout(r, 10));
+    releaseThirdTheme();
+    await new Promise((r) => setTimeout(r, 10));
+    assert.deepEqual(ctxEvents, ["zh-CN:dark", "fr:light"]);
+    app.close();
+  });
 });

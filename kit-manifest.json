@@ -25,13 +25,13 @@
     },
     "panel/tokens.css": {
       "defaultDest": "panel/kit/tokens.css",
-      "sha256": "0357c38f5c700628ada5e3564ef7ffb239d2251d4e97d0d0662e1d40d30d712e",
-      "bytes": 3090
+      "sha256": "9ced85d7b52eddd3d99a7386c8ec24ca4ecc89015656970729496c7374de95fb",
+      "bytes": 3135
     },
     "panel/bridge.ts": {
       "defaultDest": "panel/kit/bridge.ts",
-      "sha256": "e8368f803a19c8044a4a986847d2df3304efddc22744df853a51ce1081f20f3d",
-      "bytes": 40632
+      "sha256": "4c044501c439b2ef6ffc2468a1fc756f400f87596821bfcc40d81054900772e4",
+      "bytes": 41796
     },
     "panel/guard.ts": {
       "defaultDest": "panel/kit/guard.ts",
