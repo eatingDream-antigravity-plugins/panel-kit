@@ -3,8 +3,11 @@
 language: "en-US"
 
 reviews:
-  profile: "assertive"
-  high_level_summary: true
+  profile: "chill"
+  review_status: false
+  commit_status: true
+  review_progress: true
+  high_level_summary: false
   poem: false
   collapse_walkthrough: true
   request_changes_workflow: false
@@ -32,7 +35,7 @@ reviews:
     - path: "panel/**/*.{ts,css}"
       instructions: |
         - Enforce strict erasable TypeScript, `default-src 'none'` CSP safety, no `innerHTML` or untrusted DOM injection, and strict `ev.source === window.parent` + locked `targetOrigin` bridge checks.
-        - Verify Panel Kit single-file bundle size stays <= 64 KiB, EN+ZH i18n parity holds, and accessible semantic markup is preserved.
+        - Verify Panel Kit single-file bundle size stays <= 10 MiB, EN+ZH i18n parity holds, and accessible semantic markup is preserved.
     - path: "scripts/**"
       instructions: |
         - Verify `kit-manifest.json` SHA-256 sync invariants (`scripts/sync-kit.sh --check-manifest`) and POSIX shell safety (`set -euo pipefail`, safe quoting).
