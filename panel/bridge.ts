@@ -589,11 +589,7 @@ function classifyThemeToken(raw: unknown): DocumentTheme | null {
   return null;
 }
 
-/**
- * Resolves Antigravity's live host theme from `ctx.theme`, `ctx.colorScheme`, `ctx.appearance`,
- * `--color-background-primary`, or `--vscode-editor-background` (never OS `prefers-color-scheme`).
- */
-export function resolveHostTheme(
+function resolveHostThemeSignal(
   ctx: HostContext | null | undefined,
   doc: BridgeDocLike | null = typeof document !== "undefined" ? document : null,
   win: BridgeWindowLike | null = typeof window !== "undefined" ? window : null
@@ -604,7 +600,39 @@ export function resolveHostTheme(
     if (classified) return classified;
   }
   const vars = ctx.styles?.variables;
-  const candidates: unknown[] = [vars?.[BG_VAR], vars?.[VSCODE_BG_VAR]];
+  for (const cand of [vars?.[BG_VAR], vars?.[VSCODE_BG_VAR]]) {
+    const lum = parseColorLum(cand, doc, win);
+    if (lum !== null) return lum < 0.45 ? "dark" : "light";
+  }
+  return null;
+}
+
+function hasThemeSignal(delta: Partial<HostContext> | null | undefined): boolean {
+  return (
+    delta !== undefined &&
+    delta !== null &&
+    typeof delta === "object" &&
+    (delta.theme !== undefined ||
+      delta.colorScheme !== undefined ||
+      delta.appearance !== undefined ||
+      delta.styles?.variables?.[BG_VAR] !== undefined ||
+      delta.styles?.variables?.[VSCODE_BG_VAR] !== undefined)
+  );
+}
+
+/**
+ * Resolves Antigravity's live host theme from `ctx.theme`, `ctx.colorScheme`, `ctx.appearance`,
+ * `--color-background-primary`, or `--vscode-editor-background` (never OS `prefers-color-scheme`).
+ */
+export function resolveHostTheme(
+  ctx: HostContext | null | undefined,
+  doc: BridgeDocLike | null = typeof document !== "undefined" ? document : null,
+  win: BridgeWindowLike | null = typeof window !== "undefined" ? window : null
+): DocumentTheme | null {
+  const signal = resolveHostThemeSignal(ctx, doc, win);
+  if (signal) return signal;
+  if (!ctx || typeof ctx !== "object") return null;
+  const candidates: unknown[] = [];
   const view =
     win ??
     (doc as BridgeDocument | null)?.defaultView ??
@@ -720,19 +748,11 @@ export function App(
     if (styles?.css?.fonts) {
       applyHostFonts(styles.css.fonts, doc);
     }
-    const deltaHasThemeSignal =
-      delta !== undefined &&
-      delta !== null &&
-      typeof delta === "object" &&
-      (delta.theme !== undefined ||
-        delta.colorScheme !== undefined ||
-        delta.appearance !== undefined ||
-        delta.styles?.variables?.[BG_VAR] !== undefined ||
-        delta.styles?.variables?.[VSCODE_BG_VAR] !== undefined);
+    const deltaHasThemeSignal = hasThemeSignal(delta);
     const nextHostTheme =
       (deltaHasThemeSignal
-        ? resolveHostTheme(delta as HostContext, doc, win) ??
-          resolveHostTheme(ctx, doc, win) ??
+        ? resolveHostThemeSignal(delta as HostContext, doc, win) ??
+          resolveHostThemeSignal(ctx, doc, win) ??
           resolvedHostTheme
         : resolvedHostTheme) ?? resolveHostTheme(ctx, doc, win);
     const changedTheme =
@@ -895,6 +915,7 @@ export function App(
           const changedHostTheme = syncHostContext(mergedCtx, delta);
           if (
             changedHostTheme ||
+            hasThemeSignal(delta) ||
             delta?.locale !== undefined ||
             delta?.language !== undefined
           ) {

@@ -1499,6 +1499,9 @@ describe("agy-mcp-kit Sync & Drift Tooling (scripts/sync-kit.sh)", () => {
       },
     };
     env.win.parent = parent;
+    env.win.getComputedStyle = () => ({
+      getPropertyValue: (name: string) => (name === "--color-background-primary" ? "#0B0D12" : ""),
+    });
     const app = App({ name: "ctx-seq", version: "0.4.4" }, {}, { window: env.win, document: env.doc });
     const ctxEvents: string[] = [];
     let releaseFirstTheme!: () => void;
@@ -1545,6 +1548,29 @@ describe("agy-mcp-kit Sync & Drift Tooling (scripts/sync-kit.sh)", () => {
     releaseFirstTheme();
     await new Promise((r) => setTimeout(r, 10));
     assert.deepEqual(ctxEvents, ["zh-CN:dark"]);
+
+    // 3. Same-theme delta while onhostthemechanged is suspended must also drop stale callback
+    let releaseThirdTheme!: () => void;
+    app.onhostthemechanged = async () => {
+      await new Promise<void>((r) => {
+        releaseThirdTheme = r;
+      });
+    };
+    env.win.emit("message", {
+      source: parent,
+      origin: "https://host.example",
+      data: { jsonrpc: "2.0", method: "ui/notifications/host-context-changed", params: { theme: "light", locale: "en" } },
+    });
+    await new Promise((r) => setTimeout(r, 10));
+    env.win.emit("message", {
+      source: parent,
+      origin: "https://host.example",
+      data: { jsonrpc: "2.0", method: "ui/notifications/host-context-changed", params: { theme: "light", locale: "fr" } },
+    });
+    await new Promise((r) => setTimeout(r, 10));
+    releaseThirdTheme();
+    await new Promise((r) => setTimeout(r, 10));
+    assert.deepEqual(ctxEvents, ["zh-CN:dark", "fr:light"]);
     app.close();
   });
 });
