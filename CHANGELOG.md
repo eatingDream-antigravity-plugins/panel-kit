@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.4](https://github.com/eatingDream-antigravity-plugins/panel-kit/compare/v0.4.3...v0.4.4) (2026-11-29)
+
+
+### Bug Fixes
+
+* **bridge:** guard stale hostcontext callbacks and resolve system theme fallback ([#20](https://github.com/eatingDream-antigravity-plugins/panel-kit/issues/20)) ([fbaf99a](https://github.com/eatingDream-antigravity-plugins/panel-kit/commit/fbaf99a00193afd248ff85e9419da3fd59709248))
+
 ## [0.4.3](https://github.com/eatingDream-antigravity-plugins/panel-kit/compare/v0.4.2...v0.4.3) (2026-11-29)
 
 
