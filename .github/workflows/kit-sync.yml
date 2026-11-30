@@ -81,21 +81,20 @@ jobs:
           git config --global user.name "eatingDream"
           git config --global user.email "359188020+eatingDream@users.noreply.github.com"
 
-          for SLUG in \
-            eatingDream-antigravity-plugins/context-radar \
-            eatingDream-antigravity-plugins/clam-guard \
-            eatingDream-antigravity-plugins/remote-cast \
-            eatingDream-antigravity-plugins/colab-deck \
-            eatingDream-antigravity-plugins/agy-deck; do
-            NAME="${SLUG##*/}"
-            DEST="$WORK_DIR/$NAME"
+          FAILED=0
+          sync_one() {
+            local SLUG="$1"
+            local NAME="${SLUG##*/}"
+            local DEST="$WORK_DIR/$NAME"
             echo "=== Checking $SLUG ==="
             git clone --depth=1 "https://x-access-token:${GH_TOKEN}@github.com/${SLUG}.git" "$DEST"
+            git -C "$DEST" remote set-url origin "https://github.com/${SLUG}.git"
             if [ ! -f "$DEST/.agy-kit-sync.json" ]; then
               echo "Skipping $SLUG (no .agy-kit-sync.json)"
-              continue
+              return 0
             fi
 
+            local CHANGED_CLASS
             CHANGED_CLASS="$(KIT_ROOT="$KIT_ROOT" DEST="$DEST" python3 - <<'PY'
           import json, os
           from pathlib import Path
@@ -126,32 +125,34 @@ jobs:
 
             if [ "$CHANGED_CLASS" = "none" ]; then
               echo "No used Panel Kit files changed in $SLUG; skipping."
-              continue
+              return 0
             fi
 
             bash "$KIT_ROOT/scripts/sync-kit.sh" "$DEST"
             if [ -f "$DEST/panel/package.json" ]; then
-              npm --prefix "$DEST/panel" ci --ignore-scripts --no-audit --no-fund
-              npm --prefix "$DEST/panel" run build
+              env -i PATH="$PATH" HOME="$HOME" npm --prefix "$DEST/panel" ci --ignore-scripts --no-audit --no-fund
+              env -i PATH="$PATH" HOME="$HOME" npm --prefix "$DEST/panel" run build
             fi
 
-            BRANCH="chore/sync-panel-kit"
+            local BRANCH="chore/sync-panel-kit"
+            local TITLE
             if [ "$CHANGED_CLASS" = "runtime" ]; then
               TITLE="fix(panel): sync Panel Kit v${KIT_VER} (${KIT_SHA})"
             else
               TITLE="chore(kit): sync Panel Kit v${KIT_VER} (${KIT_SHA})"
             fi
-            BODY="Automated Panel Kit sync from \`eatingDream-antigravity-plugins/panel-kit@${KIT_SHA}\` (v${KIT_VER}). Only files used by \`.agy-kit-sync.json\` changed."
+            local BODY="Automated Panel Kit sync from \`eatingDream-antigravity-plugins/panel-kit@${KIT_SHA}\` (v${KIT_VER}). Only files used by \`.agy-kit-sync.json\` changed."
 
             git -C "$DEST" checkout -B "$BRANCH"
             git -C "$DEST" add -A
             if git -C "$DEST" diff --cached --quiet; then
               echo "No git diff after sync-kit in $SLUG; skipping."
-              continue
+              return 0
             fi
             git -C "$DEST" commit -m "$TITLE"
             git -C "$DEST" push --force "https://x-access-token:${GH_TOKEN}@github.com/${SLUG}.git" "HEAD:refs/heads/${BRANCH}"
 
+            local EXISTING_PR
             EXISTING_PR="$(gh pr list -R "$SLUG" --head "$BRANCH" --state open --json number --jq '.[0].number // empty')"
             if [ -n "$EXISTING_PR" ]; then
               gh pr edit "$EXISTING_PR" -R "$SLUG" --title "$TITLE" --body "$BODY"
@@ -160,4 +161,17 @@ jobs:
               gh pr create -R "$SLUG" --base main --head "$BRANCH" --title "$TITLE" --body "$BODY"
               echo "Created sync PR in ${SLUG}"
             fi
+          }
+
+          for SLUG in \
+            eatingDream-antigravity-plugins/context-radar \
+            eatingDream-antigravity-plugins/clam-guard \
+            eatingDream-antigravity-plugins/remote-cast \
+            eatingDream-antigravity-plugins/colab-deck \
+            eatingDream-antigravity-plugins/agy-deck; do
+            if ! ( set -euo pipefail; sync_one "$SLUG" ); then
+              echo "::error::Failed to sync $SLUG"
+              FAILED=1
+            fi
           done
+          exit "$FAILED"
