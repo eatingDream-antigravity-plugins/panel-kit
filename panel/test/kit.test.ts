@@ -1806,12 +1806,15 @@ describe("agy-mcp-kit Panel QA Gate (guard.ts) & tokens.css", () => {
       /RPC serialization gate failed/
     );
 
-    // 3. Direct Promise.all<T>(items.map(...)) with optional chaining & callServerToolWithMetrics + template ${...}
+    // 3. Direct Promise.all<T>(items.map(...)) + object type args + template ${...} bursts fail, while singleton passes
     const mapAndTplBurst = `
-      const a = await Promise.all<unknown[]>(
+      const a = await Promise.all<[{ id: string }]>(
         ids.map((id) => bridge?.callServerToolWithMetrics({ name: id, arguments: {} }))
       );
-      const b = \`\${await Promise.all([bridge.callServerTool({ name: "x", arguments: {} })])}\`;
+      const b = \`\${await Promise.all([
+        bridge.callServerTool({ name: "x", arguments: {} }),
+        bridge.callServerTool({ name: "y", arguments: {} }),
+      ])}\`;
     `;
     const mapRes = checkRpcSerialization(mapAndTplBurst);
     assert.equal(mapRes.ok, false);
@@ -1820,7 +1823,12 @@ describe("agy-mcp-kit Panel QA Gate (guard.ts) & tokens.css", () => {
     assert.equal(mapRes.violations[0]?.method, "callServerToolWithMetrics");
     assert.equal(mapRes.violations[1]?.method, "callServerTool");
 
-    // 4. Unawaited RPC Promise variables passed into Promise.allSettled (and shadowed inner non-RPC binding safe)
+    const singletonRes = checkRpcSerialization(
+      `const single = await Promise.all([bridge.callServerTool({ name: "x", arguments: {} })]);`
+    );
+    assert.equal(singletonRes.ok, true);
+
+    // 4. Unawaited RPC Promise variables, property access, parameter/block shadowing, inline await, CR lines, regex & $rpc
     const aliasedBurst = `
       function bad(cid: string) {
         const p1 = host.callTool("turns", { cid });
@@ -1829,10 +1837,17 @@ describe("agy-mcp-kit Panel QA Gate (guard.ts) & tokens.css", () => {
       }
       function safeShadow(cid: string) {
         const p1 = host.callTool("turns", { cid });
+        if (cid) /Promise\\.all\\(\\[host\\.callTool\\(\\)\\]\\)/.test(cid);
+        const data = { p1: Promise.resolve(1) };
+        void Promise.all([data.p1]);
+        function decode(p1: unknown) {
+          return Promise.all([p1]);
+        }
         {
           const p1 = Promise.resolve(1);
           void Promise.all([p1]);
         }
+        void decode(1);
         return p1;
       }
     `;
@@ -1842,14 +1857,31 @@ describe("agy-mcp-kit Panel QA Gate (guard.ts) & tokens.css", () => {
     assert.equal(aliasRes.violations[0]?.combinator, "Promise.allSettled");
     assert.equal(aliasRes.violations[0]?.method, "callTool");
 
+    // Sequential inline awaits settle in order (safe), whereas [unawaited, await] overlaps (unsafe)
+    assert.equal(
+      checkRpcSerialization(`await Promise.all([await host.callTool("a", {}), await host.callTool("b", {})]);`).ok,
+      true
+    );
+    assert.equal(
+      checkRpcSerialization(`await Promise.all([host.callTool("a", {}), await host.callTool("b", {})]);`).ok,
+      false
+    );
+
+    // CR-only line endings stop // comments and report exact line numbers; $rpc method names are regex-escaped
+    const crBurst = "// setup\rPromise.all([host.$rpc('a'), host.$rpc('b')]);";
+    const crRes = checkRpcSerialization(crBurst, { methods: ["$rpc"] });
+    assert.equal(crRes.ok, false);
+    assert.equal(crRes.violations[0]?.line, 2);
+    assert.equal(crRes.violations[0]?.method, "$rpc");
+
     // 5. Invalid inputs fail closed cleanly
     assert.equal(checkRpcSerialization(null as unknown as string).ok, false);
     assert.equal(checkRpcSerialization("const x = 1;", { methods: [] }).ok, false);
     assert.equal(checkRpcSerialization("const x = 1;", { methods: ["bad-name!"] }).ok, false);
 
-    // 6. checkPanelInvariants remains 100% backward-compatible by default and enforces forbidParallelRpcBursts when opted in
+    // 6. checkPanelInvariants remains 100% backward-compatible by default and enforces forbidParallelRpcBursts (even with <!-- / --> strings in JS)
     const burstHtml = buildValidPanelHtml({
-      scriptBlock: `<script>Promise.all([app.callServerTool({name:"a"}),app.callServerTool({name:"b"})]);</script>`,
+      scriptBlock: `<script>const o = "<!--"; Promise.all([app.callServerTool({name:"a"}),app.callServerTool({name:"b"})]); const c = "-->";</script>`,
     });
     assert.equal(
       checkPanelInvariants(burstHtml).ok,
@@ -2148,12 +2180,18 @@ describe("agy-mcp-kit Sync Tooling (scripts/sync-kit.sh)", () => {
 
       // Drift in agy-deck must still check remaining siblings in the same pass before exiting 1
       const deckMetaPath = path.join(wsDeck, ".agy-kit-sync.json");
-      const deckMeta = JSON.parse(fs.readFileSync(deckMetaPath, "utf8")) as { kitVersion: string };
+      const deckMeta = JSON.parse(fs.readFileSync(deckMetaPath, "utf8")) as {
+        kitVersion: string;
+        files: Record<string, { source: string }>;
+      };
+      // Duplicate tracked destinations sharing one source must all be checked
+      deckMeta.files["panel/kit/bridge-copy.ts"] = { source: "panel/bridge.ts" };
       deckMeta.kitVersion = "0.4.7";
       fs.writeFileSync(deckMetaPath, `${JSON.stringify(deckMeta, null, 2)}\n`);
       const wsDriftRes = runExpectFail([wsSyncScript, "--check"], wsKit);
       assert.equal(wsDriftRes.status, 1);
       assert.match(wsDriftRes.output, new RegExp(`agy-deck/\\.agy-kit-sync\\.json: kitVersion drift \\(0\\.4\\.7 != ${expectedVer}\\)`));
+      assert.match(wsDriftRes.output, /agy-deck\/panel\/kit\/bridge-copy\.ts \(<- panel\/bridge\.ts\): missing file/);
       assert.match(wsDriftRes.output, /verified 4 file\(s\) in context-radar-mcp/);
       assert.match(wsDriftRes.output, /verified 4 file\(s\) in clam-guard/);
     } finally {

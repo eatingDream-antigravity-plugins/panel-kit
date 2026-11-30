@@ -306,9 +306,14 @@ def select_files(
         seen_srcs = set()
         for dest, info in sorted(prev_files.items()):
             src = info["source"]
-            if src in canonical_files and src not in seen_srcs:
-                selected.append((src, custom_maps.get(src, dest)))
-                seen_srcs.add(src)
+            if src in canonical_files:
+                if src in custom_maps:
+                    if src not in seen_srcs:
+                        selected.append((src, custom_maps[src]))
+                        seen_srcs.add(src)
+                else:
+                    selected.append((src, dest))
+                    seen_srcs.add(src)
         for src, dest in custom_maps.items():
             if src not in seen_srcs:
                 selected.append((src, dest))
