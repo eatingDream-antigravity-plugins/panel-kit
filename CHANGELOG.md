@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.5](https://github.com/eatingDream-antigravity-plugins/panel-kit/compare/v0.4.4...v0.4.5) (2026-11-30)
+
+
+### Bug Fixes
+
+* **bridge:** serialize host-context-changed callbacks across async theme handler ([#23](https://github.com/eatingDream-antigravity-plugins/panel-kit/issues/23)) ([da3a00c](https://github.com/eatingDream-antigravity-plugins/panel-kit/commit/da3a00cde553132e9f8f0f07c4343f22e2b57ca6))
+
 ## [0.4.4](https://github.com/eatingDream-antigravity-plugins/panel-kit/compare/v0.4.3...v0.4.4) (2026-11-29)
 
 
