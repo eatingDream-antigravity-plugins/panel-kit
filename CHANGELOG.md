@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.6](https://github.com/eatingDream-antigravity-plugins/panel-kit/compare/v0.4.5...v0.4.6) (2026-11-30)
+
+
+### Bug Fixes
+
+* **bridge:** guard hostCtxChain and async context delivery across close/reset ([#25](https://github.com/eatingDream-antigravity-plugins/panel-kit/issues/25)) ([a341db0](https://github.com/eatingDream-antigravity-plugins/panel-kit/commit/a341db0a267770d91c5791462853465f60ab9e9b))
+
 ## [0.4.5](https://github.com/eatingDream-antigravity-plugins/panel-kit/compare/v0.4.4...v0.4.5) (2026-11-30)
 
 
