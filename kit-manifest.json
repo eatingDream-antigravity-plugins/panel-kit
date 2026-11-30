@@ -4,54 +4,34 @@
   "version": "0.4.7",
   "files": {
     "src/mcp_protocol.rs": {
-      "defaultDest": "src/kit/mcp_protocol.rs",
-      "sha256": "0298761bf7ce70bac76232664c31396004153dfac33f2c685389c85682065eaf",
-      "bytes": 38821
+      "defaultDest": "src/kit/mcp_protocol.rs"
     },
     "src/swr_cache.rs": {
-      "defaultDest": "src/kit/swr_cache.rs",
-      "sha256": "2aa52da4b0e1cfcdf0385c867e9407ce20c68570961f399f0a95bee075d488e9",
-      "bytes": 30442
+      "defaultDest": "src/kit/swr_cache.rs"
     },
     "src/html_boot.rs": {
-      "defaultDest": "src/kit/html_boot.rs",
-      "sha256": "4709b54be6f8e6293c962683816c8338feb3514c0df27109114d0dd9801f6944",
-      "bytes": 18666
+      "defaultDest": "src/kit/html_boot.rs"
     },
     "src/test_guard.rs": {
-      "defaultDest": "src/kit/test_guard.rs",
-      "sha256": "822fdce17fd1d8feced7a91e5883a3f8a2c85cb49aa3eca6c65eda8b853db258",
-      "bytes": 2841
+      "defaultDest": "src/kit/test_guard.rs"
     },
     "panel/tokens.css": {
-      "defaultDest": "panel/kit/tokens.css",
-      "sha256": "9ced85d7b52eddd3d99a7386c8ec24ca4ecc89015656970729496c7374de95fb",
-      "bytes": 3135
+      "defaultDest": "panel/kit/tokens.css"
     },
     "panel/bridge.ts": {
-      "defaultDest": "panel/kit/bridge.ts",
-      "sha256": "3acf97f9587f5d0557484d68d7f2bd3932876c032ccc3c7cfb85146c079eed24",
-      "bytes": 47865
+      "defaultDest": "panel/kit/bridge.ts"
     },
     "panel/guard.ts": {
-      "defaultDest": "panel/kit/guard.ts",
-      "sha256": "6fd038438a0703b809bcc4c90d31e534b35ec0488dcda9e169449e0b05a98036",
-      "bytes": 25774
+      "defaultDest": "panel/kit/guard.ts"
     },
     "scripts/check_sanitized.sh": {
-      "defaultDest": "scripts/check_sanitized.sh",
-      "sha256": "f954f55a621169458f4bd669823a609da773c9e0e35ffbc15056b87f7066c076",
-      "bytes": 1648
+      "defaultDest": "scripts/check_sanitized.sh"
     },
     ".github/sanitize-patterns.txt": {
-      "defaultDest": ".github/sanitize-patterns.txt",
-      "sha256": "7ebc8b724bbb86cc0fbf8805df89deef2aa2c9ec4f5aa25f2c3b4d5e315f85ce",
-      "bytes": 2470
+      "defaultDest": ".github/sanitize-patterns.txt"
     },
     "LICENSE": {
-      "defaultDest": "THIRD_PARTY_LICENSES/agy-mcp-kit-LICENSE",
-      "sha256": "94a832673ac1536d4772bedd830cac719d1639a1a1dc286d8203bc1b077b90e2",
-      "bytes": 1068
+      "defaultDest": "THIRD_PARTY_LICENSES/agy-mcp-kit-LICENSE"
     }
   }
 }

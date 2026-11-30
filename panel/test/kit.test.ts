@@ -1760,14 +1760,11 @@ describe("agy-mcp-kit Panel QA Gate (guard.ts) & tokens.css", () => {
   });
 });
 
-describe("agy-mcp-kit Sync & Drift Tooling (scripts/sync-kit.sh)", () => {
-  it("syncs kit files with MIT LICENSE, merges selective syncs, protects local edits, and rejects path traversal/symlinks", () => {
+describe("agy-mcp-kit Sync Tooling (scripts/sync-kit.sh)", () => {
+  it("syncs kit files with MIT LICENSE, merges selective syncs without sha256 fields, and rejects path traversal/symlinks", () => {
     const tmpRepo = fs.mkdtempSync(path.join(os.tmpdir(), "agy-kit-sync-test-"));
     try {
       const syncScript = path.join(REPO_ROOT, "scripts", "sync-kit.sh");
-
-      // Manifest self-check must pass
-      execFileSync("bash", [syncScript, "--check-manifest"], { cwd: REPO_ROOT, stdio: "pipe" });
 
       // Sync selected files into temp target repo (MIT LICENSE auto-included)
       execFileSync(
@@ -1782,16 +1779,23 @@ describe("agy-mcp-kit Sync & Drift Tooling (scripts/sync-kit.sh)", () => {
       assert.ok(fs.existsSync(path.join(tmpRepo, "panel/kit/guard.ts")));
       assert.ok(fs.existsSync(path.join(tmpRepo, "THIRD_PARTY_LICENSES/agy-mcp-kit-LICENSE")));
 
-      // Selective re-sync of 1 file MUST merge (preserve previously tracked files in .agy-kit-sync.json)
+      // Selective re-sync of 1 file MUST merge (preserve previously tracked files in .agy-kit-sync.json) without sha256 fields
       execFileSync(
         "bash",
         [syncScript, "--files", "src/test_guard.rs", tmpRepo],
         { cwd: REPO_ROOT, stdio: "pipe" }
       );
       const syncMeta = JSON.parse(fs.readFileSync(path.join(tmpRepo, ".agy-kit-sync.json"), "utf8")) as {
-        files: Record<string, unknown>;
+        kitVersion: string;
+        kitCommit: string;
+        files: Record<string, { source: string; sha256?: string }>;
       };
+      assert.ok(syncMeta.kitVersion);
+      assert.ok(syncMeta.kitCommit);
       assert.ok(syncMeta.files["panel/kit/tokens.css"], "selective sync must keep previously tracked files");
+      for (const entry of Object.values(syncMeta.files)) {
+        assert.equal(entry.sha256, undefined, ".agy-kit-sync.json must not emit sha256 fields");
+      }
 
       // P2-1: Passing --map against an existing selective .agy-kit-sync.json must preserve subset (not expand to all 10 files)
       execFileSync(
@@ -1800,7 +1804,7 @@ describe("agy-mcp-kit Sync & Drift Tooling (scripts/sync-kit.sh)", () => {
         { cwd: REPO_ROOT, stdio: "pipe" }
       );
       const mappedMeta = JSON.parse(fs.readFileSync(path.join(tmpRepo, ".agy-kit-sync.json"), "utf8")) as {
-        files: Record<string, unknown>;
+        files: Record<string, { source: string; sha256?: string }>;
       };
       assert.equal(Object.keys(mappedMeta.files).length, 4, "--map must preserve selective subset count");
       assert.ok(mappedMeta.files["panel/custom-guard.ts"]);
@@ -1826,22 +1830,23 @@ describe("agy-mcp-kit Sync & Drift Tooling (scripts/sync-kit.sh)", () => {
         /Command failed/
       );
 
-      // Zero-drift check passes
-      execFileSync("bash", [syncScript, "--check", tmpRepo], { cwd: REPO_ROOT, stdio: "pipe" });
-
-      // Mutate a synced file -> --check MUST fail, and sync without --force MUST refuse overwrite
-      fs.appendFileSync(path.join(tmpRepo, "panel/kit/tokens.css"), "\n/* local drift */\n");
-      assert.throws(
-        () => execFileSync("bash", [syncScript, "--check", tmpRepo], { cwd: REPO_ROOT, stdio: "pipe" }),
-        /Command failed/
+      // Re-syncing updates existing files and strips legacy sha256 fields from prior metadata
+      fs.appendFileSync(path.join(tmpRepo, "panel/kit/tokens.css"), "\n/* local edit */\n");
+      const legacyMeta = JSON.parse(fs.readFileSync(path.join(tmpRepo, ".agy-kit-sync.json"), "utf8")) as {
+        files: Record<string, { source: string; sha256?: string }>;
+      };
+      legacyMeta.files["panel/custom-guard.ts"].sha256 = "deadbeef";
+      fs.writeFileSync(path.join(tmpRepo, ".agy-kit-sync.json"), JSON.stringify(legacyMeta, null, 2));
+      execFileSync("bash", [syncScript, "--files", "panel/tokens.css", tmpRepo], { cwd: REPO_ROOT, stdio: "pipe" });
+      assert.equal(
+        fs.readFileSync(path.join(tmpRepo, "panel/kit/tokens.css"), "utf8").includes("local edit"),
+        false,
+        "plain copy/update sync must refresh target file"
       );
-      assert.throws(
-        () => execFileSync("bash", [syncScript, "--files", "panel/tokens.css", tmpRepo], { cwd: REPO_ROOT, stdio: "pipe" }),
-        /Command failed/
-      );
-      // --force explicitly overwrites local edits cleanly
-      execFileSync("bash", [syncScript, "--force", "--files", "panel/tokens.css", tmpRepo], { cwd: REPO_ROOT, stdio: "pipe" });
-      execFileSync("bash", [syncScript, "--check", tmpRepo], { cwd: REPO_ROOT, stdio: "pipe" });
+      const cleanedMeta = JSON.parse(fs.readFileSync(path.join(tmpRepo, ".agy-kit-sync.json"), "utf8")) as {
+        files: Record<string, { source: string; sha256?: string }>;
+      };
+      assert.equal(cleanedMeta.files["panel/custom-guard.ts"].sha256, undefined);
 
       // P0: Reject path traversal via --map and via poisoned .agy-kit-sync.json
       assert.throws(
@@ -1872,7 +1877,7 @@ describe("agy-mcp-kit Sync & Drift Tooling (scripts/sync-kit.sh)", () => {
           () =>
             execFileSync(
               "bash",
-              [syncScript, "--force", "--files", "src/test_guard.rs", "--map", "src/test_guard.rs=evil-link.rs", tmpRepo],
+              [syncScript, "--files", "src/test_guard.rs", "--map", "src/test_guard.rs=evil-link.rs", tmpRepo],
               { cwd: REPO_ROOT, stdio: "pipe" }
             ),
           /Command failed/
@@ -1886,7 +1891,7 @@ describe("agy-mcp-kit Sync & Drift Tooling (scripts/sync-kit.sh)", () => {
     }
   });
 
-  it("supports --panel preset and multi-repo sync/--check in one command", () => {
+  it("supports --panel preset and multi-repo sync in one command", () => {
     const tmpA = fs.mkdtempSync(path.join(os.tmpdir(), "agy-kit-panel-a-"));
     const tmpB = fs.mkdtempSync(path.join(os.tmpdir(), "agy-kit-panel-b-"));
     try {
@@ -1899,7 +1904,6 @@ describe("agy-mcp-kit Sync & Drift Tooling (scripts/sync-kit.sh)", () => {
         assert.ok(fs.existsSync(path.join(dir, "THIRD_PARTY_LICENSES/agy-mcp-kit-LICENSE")));
         assert.equal(fs.existsSync(path.join(dir, "src/kit/mcp_protocol.rs")), false);
       }
-      execFileSync("bash", [syncScript, "--check", tmpA, tmpB], { cwd: REPO_ROOT, stdio: "pipe" });
     } finally {
       fs.rmSync(tmpA, { recursive: true, force: true });
       fs.rmSync(tmpB, { recursive: true, force: true });

@@ -16,7 +16,7 @@ Panel Kit is the small bridge, theme, and build setup these plugins use to ship 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/architecture-dark.svg" />
   <source media="(prefers-color-scheme: light)" srcset="docs/architecture-light.svg" />
-  <img src="docs/architecture-dark.svg" alt="Panel Kit architecture: Rust MCP runtime and Lucid Indigo panel UI modules synced via SHA-256 manifest into Context Radar, Clam Guard, Remote Cast, and Colab Deck" width="760" />
+  <img src="docs/architecture-dark.svg" alt="Panel Kit architecture: Rust MCP runtime and Lucid Indigo panel UI modules synced into Context Radar, Clam Guard, Remote Cast, and Colab Deck" width="760" />
 </picture>
 
 </div>
@@ -36,7 +36,7 @@ Panel Kit is the small bridge, theme, and build setup these plugins use to ship 
 
 - **Use Panel Kit** if you ship local Rust MCP servers with embedded HTML panels and want `< 1 ms` warm reads, zero white-flash startup, a shared Lucid Indigo theme, and automated CSP, size, and EN/ZH copy checks across multiple repos.
 - **Skip it** if you only need a one-off script or a browser-hosted web app with a full bundler and runtime dependencies.
-- **Why file sync instead of a git crate?** Each plugin stays 100% standalone for offline `cargo build --release --locked` with zero shared lockfile coupling, while SHA-256 drift checks catch local edits in CI.
+- **Why file sync instead of a git crate?** Each plugin stays 100% standalone for offline `cargo build --release --locked` with zero shared lockfile coupling, while `sync-kit.sh` keeps shared files up to date.
 
 ## What You Get
 
@@ -56,14 +56,13 @@ Panel Kit is the small bridge, theme, and build setup these plugins use to ship 
 ```sh
 cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test --locked
 npm ci --ignore-scripts && npm run typecheck && npm test
-./scripts/sync-kit.sh --check-manifest && ./scripts/check_sanitized.sh
+./scripts/check_sanitized.sh
 ```
 
-**2 · Sync the unified Lucid Indigo panel kit into one or all plugins and verify zero drift**
+**2 · Sync the unified Lucid Indigo panel kit into one or all plugins**
 
 ```sh
 ./scripts/sync-kit.sh --panel ../context-radar ../clam-guard ../remote-cast ../colab-deck
-./scripts/sync-kit.sh --check ../context-radar ../clam-guard ../remote-cast ../colab-deck
 ```
 
 **3 · Validate a built single-file panel HTML and EN/ZH copy**
@@ -73,7 +72,7 @@ node panel/guard.ts ../clam-guard/panel/dist/panel.html --max-bytes 10485760
 node -e 'import("./panel/guard.ts").then(g => { g.assertI18nParity(en, zh); g.assertEnNoCjk(en); })'
 ```
 
-<sub>Every sync writes SHA-256 digests to <code>.agy-kit-sync.json</code> so CI (<code>./scripts/sync-kit.sh --check &lt;repo&gt;</code>) catches drift while keeping each plugin's <code>Cargo.lock</code> standalone. Use <code>--files ...</code> or <code>--map src=dest</code> for custom subsets, and run <code>./scripts/sync-kit.sh --update-manifest</code> after editing canonical kit files.</sub>
+<sub>Every sync records the source version and commit in <code>.agy-kit-sync.json</code> while keeping each plugin's <code>Cargo.lock</code> standalone. Use <code>--files ...</code> or <code>--map src=dest</code> for custom subsets.</sub>
 
 ## For AI Agents
 

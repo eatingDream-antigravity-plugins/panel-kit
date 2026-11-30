@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 272" width="760" height="272" role="img" aria-labelledby="title desc">
   <title id="title">Panel Kit Architecture (Light)</title>
-  <desc id="desc">Shared Rust MCP runtime and Lucid Indigo panel UI modules synced via SHA-256 manifest into Context Radar, Clam Guard, Remote Cast, and Colab Deck.</desc>
+  <desc id="desc">Shared Rust MCP runtime and Lucid Indigo panel UI modules synced into Context Radar, Clam Guard, Remote Cast, and Colab Deck.</desc>
   <defs>
     <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
       <path d="M 0 1.5 L 8 5 L 0 8.5 z" fill="#2952CC" />
@@ -41,8 +41,8 @@
   <text x="380" y="113" text-anchor="middle" class="font" font-size="12" font-weight="600" fill="#0F1420">2. Drift-Free Sync</text>
   <rect x="308" y="125" width="144" height="24" rx="6" fill="#EEF2F8" stroke="#2952CC" stroke-opacity="0.26" stroke-width="1" />
   <text x="380" y="141" text-anchor="middle" class="mono" font-size="10.5" fill="#1F42AA">scripts/sync-kit.sh</text>
-  <text x="380" y="169" text-anchor="middle" class="font" font-size="11" fill="#4A5568">SHA-256 kit-manifest.json</text>
-  <text x="380" y="188" text-anchor="middle" class="font" font-size="11" fill="#059669">--check gate in CI</text>
+  <text x="380" y="169" text-anchor="middle" class="font" font-size="11" fill="#4A5568">kit-manifest.json</text>
+  <text x="380" y="188" text-anchor="middle" class="font" font-size="11" fill="#059669">Plain file copy &amp; version</text>
 
   <!-- Connector 2 -> 3 -->
   <line x1="470" y1="146" x2="496" y2="146" stroke="#2952CC" stroke-width="1.8" marker-end="url(#arrow)" />

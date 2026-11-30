@@ -16,7 +16,7 @@ Panel Kit 是这组插件共用的桥接层、主题令牌与构建校验套件�
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/architecture-dark.svg" />
   <source media="(prefers-color-scheme: light)" srcset="docs/architecture-light.svg" />
-  <img src="docs/architecture-dark.svg" alt="Panel Kit 架构图：Rust MCP 运行时与静夜靛蓝面板套件通过 SHA-256 清单零漂移同步至 Context Radar、Clam Guard、Remote Cast 与 Colab Deck" width="760" />
+  <img src="docs/architecture-dark.svg" alt="Panel Kit 架构图：Rust MCP 运行时与静夜靛蓝面板套件同步至 Context Radar、Clam Guard、Remote Cast 与 Colab Deck" width="760" />
 </picture>
 
 </div>
@@ -36,7 +36,7 @@ Panel Kit 是这组插件共用的桥接层、主题令牌与构建校验套件�
 
 - **适合使用 Panel Kit**：你正在构建带内嵌 HTML 面板的本地 Rust MCP 服务，希望开箱获得 `< 1 ms` 热读取、零白屏启动、统一的静夜靛蓝主题，以及跨仓库自动化的 CSP、体积与中英文文案校验。
 - **无需使用**：你只需要一次性脚本，或基于完整前端构建器与运行时依赖的纯网页应用。
-- **为什么用文件同步而非 Git Crate？** 每个插件的离线 `cargo build --release --locked` 都保持 100% 独立、不互相锁死 `Cargo.lock`，同时 CI 通过 SHA-256 校验确保零漂移。
+- **为什么用文件同步而非 Git Crate？** 每个插件的离线 `cargo build --release --locked` 都保持 100% 独立、不互相锁死 `Cargo.lock`，同时由 `sync-kit.sh` 保持共享文件更新。
 
 ## 核心能力
 
@@ -56,14 +56,13 @@ Panel Kit 是这组插件共用的桥接层、主题令牌与构建校验套件�
 ```sh
 cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test --locked
 npm ci --ignore-scripts && npm run typecheck && npm test
-./scripts/sync-kit.sh --check-manifest && ./scripts/check_sanitized.sh
+./scripts/check_sanitized.sh
 ```
 
-**2 · 一键同步静夜靛蓝面板套件到目标插件仓库并校验零漂移**
+**2 · 一键同步静夜靛蓝面板套件到目标插件仓库**
 
 ```sh
 ./scripts/sync-kit.sh --panel ../context-radar ../clam-guard ../remote-cast ../colab-deck
-./scripts/sync-kit.sh --check ../context-radar ../clam-guard ../remote-cast ../colab-deck
 ```
 
 **3 · 校验编译后的单文件 `panel.html` 与中英文文案**
@@ -73,7 +72,7 @@ node panel/guard.ts ../clam-guard/panel/dist/panel.html --max-bytes 10485760
 node -e 'import("./panel/guard.ts").then(g => { g.assertI18nParity(en, zh); g.assertEnNoCjk(en); })'
 ```
 
-<sub>每次同步都会将 SHA-256 摘要写入目标仓库的 <code>.agy-kit-sync.json</code>，CI 运行 <code>./scripts/sync-kit.sh --check &lt;repo&gt;</code> 即可捕获漂移，同时保持各插件 <code>Cargo.lock</code> 完全独立。支持 <code>--files ...</code> 或 <code>--map src=dest</code> 自定义同步范围，修改源套件文件后请运行 <code>./scripts/sync-kit.sh --update-manifest</code>。</sub>
+<sub>每次同步都会将源版本与 commit 记录到目标仓库的 <code>.agy-kit-sync.json</code>，同时保持各插件 <code>Cargo.lock</code> 完全独立。支持 <code>--files ...</code> 或 <code>--map src=dest</code> 自定义同步范围。</sub>
 
 ## 给 AI Agent 使用
 

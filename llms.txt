@@ -1,11 +1,11 @@
 # Panel Kit (`agy-mcp-kit`)
 
-> Shared Rust MCP runtime primitives, unified Lucid Indigo dark-first panel kit, browserless i18n/UI structural guards, and SHA-256 vendor sync for the eatingDream Antigravity Plugin Suite (Context Radar, Clam Guard, Remote Cast, Colab Deck). Homepage: https://eatingdream.dev · Repo: https://github.com/eatingDream-antigravity-plugins/panel-kit
+> Shared Rust MCP runtime primitives, unified Lucid Indigo dark-first panel kit, browserless i18n/UI structural guards, and standalone vendor sync for the eatingDream Antigravity Plugin Suite (Context Radar, Clam Guard, Remote Cast, Colab Deck). Homepage: https://eatingdream.dev · Repo: https://github.com/eatingDream-antigravity-plugins/panel-kit
 
 ## Key Files
 - [README.md](README.md): Outcome-first project overview and quick start
 - [docs/ai-guide.md](docs/ai-guide.md): Complete Rust API, Panel Bridge, QA Gate, i18n guards, and `sync-kit.sh` reference for Agents
-- [kit-manifest.json](kit-manifest.json): Canonical SHA256 manifest of all syncable kit files
+- [kit-manifest.json](kit-manifest.json): Canonical file map of all syncable kit files
 
 ## Rust Modules (`serde` + `serde_json` only)
 - [src/mcp_protocol.rs](src/mcp_protocol.rs): MCP version negotiation, strict SEP-1865 `mimeTypes` check, shared `tools/list` + `tools/call` visibility gate, JSON-RPC 2.0 single & batch dispatch
@@ -19,5 +19,5 @@
 - [panel/guard.ts](panel/guard.ts): Shared Panel QA & i18n gate (`assertPanelInvariants`, `<script>` / `<script type="module">`, Dark `#0B0D12` & Light `#F8FAFD` SSR root locks, Frame-0 `.boot-frame`, `checkI18nParity`, `checkEnNoCjk`, 10 MiB / 10,485,760 B SEP-1865 limit, CLI + ESM)
 
 ## Sync & Hygiene Scripts
-- [scripts/sync-kit.sh](scripts/sync-kit.sh): Vendor canonical files into one or more target repos (`--panel`, `--files`, `--map`, `--check`, `--update-manifest`, `--check-manifest`)
+- [scripts/sync-kit.sh](scripts/sync-kit.sh): Vendor canonical files into one or more target repos (`--panel`, `--files`, `--map`)
 - [scripts/check_sanitized.sh](scripts/check_sanitized.sh): Fail-closed, redacted sanitization guard
