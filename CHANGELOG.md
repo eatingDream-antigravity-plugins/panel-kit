@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.7](https://github.com/eatingDream-antigravity-plugins/panel-kit/compare/v0.4.6...v0.4.7) (2026-11-30)
+
+
+### Bug Fixes
+
+* **panel:** zero html/body min-height during inline auto-resize measurement ([#27](https://github.com/eatingDream-antigravity-plugins/panel-kit/issues/27)) ([0d904da](https://github.com/eatingDream-antigravity-plugins/panel-kit/commit/0d904da4ff6beda3495476c57adbf7c5bb326af8))
+
 ## [0.4.6](https://github.com/eatingDream-antigravity-plugins/panel-kit/compare/v0.4.5...v0.4.6) (2026-11-30)
 
 
