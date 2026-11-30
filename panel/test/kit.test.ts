@@ -1385,6 +1385,99 @@ describe("agy-mcp-kit Panel Bridge (SEP-1865)", () => {
     assert.equal(delivered2[0]?.locale, "fresh-locale");
     app2.close();
   });
+
+  it("measures < 150px compact inline cards accurately when html/body min-height: 100% is present and restores inline styles", async () => {
+    const env = makeFakeEnv();
+    const initialIframeViewportH = 150;
+    let intrinsicCardH = 78.2;
+    const observedTargets: unknown[] = [];
+    let roCallback: (() => void) | null = null;
+    let roDisconnected = false;
+
+    class FakeResizeObserver {
+      constructor(cb: () => void) {
+        roCallback = cb;
+      }
+      observe(target: unknown): void {
+        observedTargets.push(target);
+      }
+      disconnect(): void {
+        roDisconnected = true;
+      }
+    }
+
+    const rootEl = env.doc.documentElement!;
+    rootEl.style!.height = "auto";
+    rootEl.style!.minHeight = "100%";
+    env.doc.body!.style!.height = "";
+    env.doc.body!.style!.minHeight = "100%";
+    env.win.innerWidth = 520;
+
+    // Simulate tokens.css `html, body { min-height: 100%; }` inside a 150px initial SEP-1865 inline iframe:
+    // unless BOTH root and body temporarily zero minHeight alongside height="max-content", layout stays pinned >= 150px.
+    rootEl.getBoundingClientRect = () => {
+      const rootMinH = rootEl.style?.minHeight === "0" ? 0 : initialIframeViewportH;
+      const bodyMinH = env.doc.body?.style?.minHeight === "0" ? 0 : initialIframeViewportH;
+      const bodyContentH =
+        env.doc.body?.style?.height === "max-content" ? intrinsicCardH : Math.max(bodyMinH, intrinsicCardH);
+      const bodyBoxH = Math.max(bodyMinH, bodyContentH);
+      const rootContentH = rootEl.style?.height === "max-content" ? bodyBoxH : Math.max(rootMinH, bodyBoxH);
+      return { width: 520, height: Math.max(rootMinH, rootContentH) };
+    };
+
+    const sizeEvents: Array<{ width?: number; height?: number }> = [];
+    const parent: BridgeTargetWindow = {
+      postMessage(rawMsg: unknown) {
+        const msg = rawMsg as { method?: string; id?: number; params?: { width?: number; height?: number } };
+        if (msg.method === "ui/initialize") {
+          setImmediate(() =>
+            env.win.emit("message", {
+              source: parent,
+              data: {
+                jsonrpc: "2.0",
+                id: msg.id,
+                result: {
+                  protocolVersion: LATEST_PROTOCOL_VERSION,
+                  hostCapabilities: { serverTools: {} },
+                  hostContext: { theme: "dark", containerDimensions: { maxHeight: 600 } },
+                },
+              },
+            })
+          );
+        } else if (msg.method === "ui/notifications/size-changed" && msg.params) {
+          sizeEvents.push(msg.params);
+        }
+      },
+    };
+    env.win.parent = parent;
+
+    const app = App(
+      { name: "inline-card", version: "0.4.7" },
+      {},
+      { window: env.win, document: env.doc, autoResize: true, ResizeObserver: FakeResizeObserver }
+    );
+    await app.connect();
+
+    assert.equal(observedTargets.length, 2, "must observe both documentElement and body");
+    assert.deepEqual(sizeEvents, [{ width: 520, height: 79 }]);
+    assert.ok(sizeEvents[0]!.height! < 150, "compact inline card height must not stay pinned at >= 150px");
+    assert.equal(rootEl.style!.height, "auto");
+    assert.equal(rootEl.style!.minHeight, "100%");
+    assert.equal(env.doc.body!.style!.height, "");
+    assert.equal(env.doc.body!.style!.minHeight, "100%");
+
+    // Subsequent resize shrinks card further -> emits updated < 150px height once, dedups identical re-measure
+    intrinsicCardH = 68;
+    roCallback!();
+    roCallback!();
+    assert.deepEqual(sizeEvents, [
+      { width: 520, height: 79 },
+      { width: 520, height: 68 },
+    ]);
+
+    app.close();
+    assert.equal(roDisconnected, true);
+  });
 });
 
 describe("agy-mcp-kit Panel QA Gate (guard.ts) & tokens.css", () => {
