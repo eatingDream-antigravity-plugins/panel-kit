@@ -2,7 +2,7 @@
 
 **Panel Kit** ([`eatingDream-antigravity-plugins/panel-kit`](https://github.com/eatingDream-antigravity-plugins/panel-kit), crate `agy-mcp-kit`, <https://eatingdream.dev>) uses a **canonical source + standalone vendored sync** workflow:
 - **Canonical Source**: All runtime primitives and Lucid Indigo panel standards live and are tested here (`cargo test --locked`, `npm run typecheck && npm test` running `node --test panel/test/kit.test.ts`).
-- **Standalone Sync**: Downstream plugins — [Context Radar](https://github.com/eatingDream-antigravity-plugins/context-radar), [Clam Guard](https://github.com/eatingDream-antigravity-plugins/clam-guard), [Remote Cast](https://github.com/eatingDream-antigravity-plugins/remote-cast), and [Colab Deck](https://github.com/eatingDream-antigravity-plugins/colab-deck) — vendor only the files they need via `scripts/sync-kit.sh`, verified by SHA-256 digests in `.agy-kit-sync.json` and `kit-manifest.json`.
+- **Standalone Sync**: Downstream plugins — [Context Radar](https://github.com/eatingDream-antigravity-plugins/context-radar), [Clam Guard](https://github.com/eatingDream-antigravity-plugins/clam-guard), [Remote Cast](https://github.com/eatingDream-antigravity-plugins/remote-cast), and [Colab Deck](https://github.com/eatingDream-antigravity-plugins/colab-deck) — vendor only the files they need via `scripts/sync-kit.sh`, recording version/commit metadata in `.agy-kit-sync.json`.
 
 ---
 
@@ -94,15 +94,9 @@ Single Source of Truth stylesheet defining all 22 **Lucid Indigo** two-letter to
 
 ---
 
-## 3. Sync & Drift Tooling (`scripts/sync-kit.sh`)
+## 3. Sync Tooling (`scripts/sync-kit.sh`)
 
 ```sh
-# Refresh kit-manifest.json after editing canonical kit files
-./scripts/sync-kit.sh --update-manifest
-
-# Verify kit-manifest.json matches disk (runs in CI)
-./scripts/sync-kit.sh --check-manifest
-
 # Sync unified Lucid Indigo panel kit (tokens.css, bridge.ts, guard.ts) into all 4 plugins at once
 ./scripts/sync-kit.sh --panel ../context-radar ../clam-guard ../remote-cast ../colab-deck
 
@@ -117,9 +111,6 @@ Single Source of Truth stylesheet defining all 22 **Lucid Indigo** two-letter to
 
 # Re-sync using the target repo's existing .agy-kit-sync.json file mapping
 ./scripts/sync-kit.sh /path/to/plugin-repo
-
-# Verify zero drift across one or more plugins in CI or pre-push
-./scripts/sync-kit.sh --check ../context-radar ../clam-guard ../remote-cast ../colab-deck
 ```
 
 Default destination map:
