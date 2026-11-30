@@ -30,8 +30,8 @@
     },
     "panel/bridge.ts": {
       "defaultDest": "panel/kit/bridge.ts",
-      "sha256": "3b599f4402f0b7bb9b2372059bf66e2614c5f57104272fec1f17ce7fa01a1980",
-      "bytes": 47090
+      "sha256": "3acf97f9587f5d0557484d68d7f2bd3932876c032ccc3c7cfb85146c079eed24",
+      "bytes": 47865
     },
     "panel/guard.ts": {
       "defaultDest": "panel/kit/guard.ts",
