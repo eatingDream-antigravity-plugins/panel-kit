@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.8](https://github.com/eatingDream-antigravity-plugins/panel-kit/compare/v0.4.7...v0.4.8) (2026-11-30)
+
+
+### Bug Fixes
+
+* simplify sync-kit to plain copy/update and remove SHA-256 digests ([#29](https://github.com/eatingDream-antigravity-plugins/panel-kit/issues/29)) ([503cbfd](https://github.com/eatingDream-antigravity-plugins/panel-kit/commit/503cbfd95d4eb748fccac333f52d5d7293fe17b5))
+
 ## [0.4.7](https://github.com/eatingDream-antigravity-plugins/panel-kit/compare/v0.4.6...v0.4.7) (2026-11-30)
 
 
