@@ -16,8 +16,8 @@
 ## Panel Kit (`panel/`)
 - [panel/tokens.css](panel/tokens.css): Canonical Lucid Indigo tokens (dark `#0B0D12` / Cobalt `#6895FF` / ok `#34D399` / `--bd: #07090DB8`, light `#F8FAFD` / Cobalt `#2952CC` / ok `#059669` / `--bd: #0F142040`), Frame-0 `.boot-frame` shell, reduced-motion
 - [panel/bridge.ts](panel/bridge.ts): Strict `ev.source === parent` PostMessage bridge (`2026-01-26`), `serverTools`, 3-mode `ThemePreference` (`system` / `light` / `dark`), `onhostthemechanged`, CSS Color 4/5 luminance sync, net RTT
-- [panel/guard.ts](panel/guard.ts): Shared Panel QA & i18n gate (`assertPanelInvariants`, `<script>` / `<script type="module">`, Dark `#0B0D12` & Light `#F8FAFD` SSR root locks, Frame-0 `.boot-frame`, `checkI18nParity`, `checkEnNoCjk`, 10 MiB / 10,485,760 B SEP-1865 limit, CLI + ESM)
+- [panel/guard.ts](panel/guard.ts): Shared Panel QA, RPC serialization & i18n gate (`assertPanelInvariants`, `checkRpcSerialization` / `assertRpcSerialization`, `<script>` / `<script type="module">`, Dark `#0B0D12` & Light `#F8FAFD` SSR root locks, Frame-0 `.boot-frame`, `checkI18nParity`, `checkEnNoCjk`, 10 MiB / 10,485,760 B SEP-1865 limit, CLI + ESM)
 
 ## Sync & Hygiene Scripts
-- [scripts/sync-kit.sh](scripts/sync-kit.sh): Vendor canonical files into one or more target repos (`--panel`, `--files`, `--map`)
+- [scripts/sync-kit.sh](scripts/sync-kit.sh): Vendor canonical files into one or more target repos or verify zero byte/version drift (`--check`, `--panel`, `--files`, `--map`)
 - [scripts/check_sanitized.sh](scripts/check_sanitized.sh): Fail-closed, redacted sanitization guard

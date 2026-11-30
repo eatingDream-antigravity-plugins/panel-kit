@@ -40,9 +40,11 @@ import {
   assertEnNoCjk,
   assertI18nParity,
   assertPanelInvariants,
+  assertRpcSerialization,
   checkEnNoCjk,
   checkI18nParity,
   checkPanelInvariants,
+  checkRpcSerialization,
 } from "../guard.ts";
 import type { I18nMap, PanelGuardOptions } from "../guard.ts";
 
@@ -1758,6 +1760,138 @@ describe("agy-mcp-kit Panel QA Gate (guard.ts) & tokens.css", () => {
       /EN no-CJK gate failed/
     );
   });
+
+  it("detects unserialized parallel Promise.all / Promise.allSettled RPC bursts while preserving backward compatibility", () => {
+    // 1. Sequential await & non-RPC Promise.all pass cleanly
+    const cleanSource = `
+      // Promise.all([bridge.callServerTool({ name: "commented" })])
+      /* Promise.allSettled([host.callTool("block_comment", {})]) */
+      const docHint = "avoid Promise.all([host.callTool('str', {})])";
+      const tplHint = \`plain text Promise.allSettled([bridge.callServerTool({})]) \${1 + 2}\`;
+      const ratio = width / height;
+      const re = /Promise\\.all\\(\\[host\\.callTool\\(\\)\\]\\)/g;
+      const callQueued = (name: string, args: Record<string, unknown>) =>
+        enqueueRpc(() => bridge.callServerTool({ name, arguments: args }));
+      async function fetchDatasets(cid: string) {
+        const turns = await host.callTool("turns", { cid, limit: 24 });
+        const hotspots = await host.callTool("hotspots", { cid, top_k: 5 });
+        const [decodedA, decodedB] = await Promise.all([decodeFrame(turns), decodeFrame(hotspots)]);
+        const [qA, qB] = await Promise.all([callQueued("a", {}), callQueued("b", {})]);
+        return [decodedA, decodedB, qA, qB];
+      }
+    `;
+    const okRes = assertRpcSerialization(cleanSource, { fileName: "context-view.ts" });
+    assert.equal(okRes.ok, true);
+    assert.equal(okRes.violations.length, 0);
+
+    // 2. Direct Promise.allSettled([host.callTool(...), host.callTool(...)]) burst fails with exact line & combinator
+    const settledBurst = [
+      "async function fetchOverviewDatasets(cid: string) {",
+      "  const [tSettled, hSettled] = await Promise.allSettled([",
+      '    host.callTool("turns", { cid, limit: 24 }),',
+      '    host.callTool("hotspots", { cid, top_k: 5 }),',
+      "  ]);",
+      "  return [tSettled, hSettled];",
+      "}",
+    ].join("\n");
+    const settledRes = checkRpcSerialization(settledBurst, { fileName: "panel/context-view.ts" });
+    assert.equal(settledRes.ok, false);
+    assert.equal(settledRes.violations.length, 1);
+    assert.equal(settledRes.violations[0]?.line, 2);
+    assert.equal(settledRes.violations[0]?.combinator, "Promise.allSettled");
+    assert.equal(settledRes.violations[0]?.method, "callTool");
+    assert.match(settledRes.errors[0]!, /panel\/context-view\.ts:2.*Promise\.allSettled.*callTool/);
+    assert.throws(
+      () => assertRpcSerialization(settledBurst, { fileName: "panel/context-view.ts" }),
+      /RPC serialization gate failed/
+    );
+
+    // 3. Direct Promise.all<T>(items.map(...)) + object type args + template ${...} bursts fail, while singleton passes
+    const mapAndTplBurst = `
+      const a = await Promise.all<[{ id: string }]>(
+        ids.map((id) => bridge?.callServerToolWithMetrics({ name: id, arguments: {} }))
+      );
+      const b = \`\${await Promise.all([
+        bridge.callServerTool({ name: "x", arguments: {} }),
+        bridge.callServerTool({ name: "y", arguments: {} }),
+      ])}\`;
+    `;
+    const mapRes = checkRpcSerialization(mapAndTplBurst);
+    assert.equal(mapRes.ok, false);
+    assert.equal(mapRes.violations.length, 2);
+    assert.equal(mapRes.violations[0]?.combinator, "Promise.all");
+    assert.equal(mapRes.violations[0]?.method, "callServerToolWithMetrics");
+    assert.equal(mapRes.violations[1]?.method, "callServerTool");
+
+    const singletonRes = checkRpcSerialization(
+      `const single = await Promise.all([bridge.callServerTool({ name: "x", arguments: {} })]);`
+    );
+    assert.equal(singletonRes.ok, true);
+
+    // 4. Unawaited RPC Promise variables, property access, parameter/block shadowing, inline await, CR lines, regex & $rpc
+    const aliasedBurst = `
+      function bad(cid: string) {
+        const p1 = host.callTool("turns", { cid });
+        const p2 = host.callTool("hotspots", { cid });
+        return Promise.allSettled([p1, p2]);
+      }
+      function safeShadow(cid: string) {
+        const p1 = host.callTool("turns", { cid });
+        if (cid) /Promise\\.all\\(\\[host\\.callTool\\(\\)\\]\\)/.test(cid);
+        const data = { p1: Promise.resolve(1) };
+        void Promise.all([data.p1]);
+        function decode(p1: unknown) {
+          return Promise.all([p1]);
+        }
+        {
+          const p1 = Promise.resolve(1);
+          void Promise.all([p1]);
+        }
+        void decode(1);
+        return p1;
+      }
+    `;
+    const aliasRes = checkRpcSerialization(aliasedBurst);
+    assert.equal(aliasRes.ok, false);
+    assert.equal(aliasRes.violations.length, 1);
+    assert.equal(aliasRes.violations[0]?.combinator, "Promise.allSettled");
+    assert.equal(aliasRes.violations[0]?.method, "callTool");
+
+    // Sequential inline awaits settle in order (safe), whereas [unawaited, await] overlaps (unsafe)
+    assert.equal(
+      checkRpcSerialization(`await Promise.all([await host.callTool("a", {}), await host.callTool("b", {})]);`).ok,
+      true
+    );
+    assert.equal(
+      checkRpcSerialization(`await Promise.all([host.callTool("a", {}), await host.callTool("b", {})]);`).ok,
+      false
+    );
+
+    // CR-only line endings stop // comments and report exact line numbers; $rpc method names are regex-escaped
+    const crBurst = "// setup\rPromise.all([host.$rpc('a'), host.$rpc('b')]);";
+    const crRes = checkRpcSerialization(crBurst, { methods: ["$rpc"] });
+    assert.equal(crRes.ok, false);
+    assert.equal(crRes.violations[0]?.line, 2);
+    assert.equal(crRes.violations[0]?.method, "$rpc");
+
+    // 5. Invalid inputs fail closed cleanly
+    assert.equal(checkRpcSerialization(null as unknown as string).ok, false);
+    assert.equal(checkRpcSerialization("const x = 1;", { methods: [] }).ok, false);
+    assert.equal(checkRpcSerialization("const x = 1;", { methods: ["bad-name!"] }).ok, false);
+
+    // 6. checkPanelInvariants remains 100% backward-compatible by default and enforces forbidParallelRpcBursts (even with <!-- / --> strings in JS)
+    const burstHtml = buildValidPanelHtml({
+      scriptBlock: `<script>const o = "<!--"; Promise.all([app.callServerTool({name:"a"}),app.callServerTool({name:"b"})]); const c = "-->";</script>`,
+    });
+    assert.equal(
+      checkPanelInvariants(burstHtml).ok,
+      true,
+      "default checkPanelInvariants must stay backward-compatible when forbidParallelRpcBursts is omitted"
+    );
+    const strictHtmlRes = checkPanelInvariants(burstHtml, { forbidParallelRpcBursts: true });
+    assert.equal(strictHtmlRes.ok, false);
+    assert.match(strictHtmlRes.errors[0]!, /Unserialized parallel RPC burst at inline <script>:1/);
+  });
 });
 
 describe("agy-mcp-kit Sync Tooling (scripts/sync-kit.sh)", () => {
@@ -1907,6 +2041,163 @@ describe("agy-mcp-kit Sync Tooling (scripts/sync-kit.sh)", () => {
     } finally {
       fs.rmSync(tmpA, { recursive: true, force: true });
       fs.rmSync(tmpB, { recursive: true, force: true });
+    }
+  });
+
+  it("verifies byte-for-byte parity, kitVersion drift, manifest fallback, and sibling discovery in --check mode", () => {
+    const tmpFull = fs.mkdtempSync(path.join(os.tmpdir(), "agy-kit-check-full-"));
+    const tmpPanel = fs.mkdtempSync(path.join(os.tmpdir(), "agy-kit-check-panel-"));
+    const tmpWs = fs.mkdtempSync(path.join(os.tmpdir(), "agy-kit-check-ws-"));
+    try {
+      const syncScript = path.join(REPO_ROOT, "scripts", "sync-kit.sh");
+      const expectedVer = (
+        JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "kit-manifest.json"), "utf8")) as { version: string }
+      ).version;
+
+      execFileSync("bash", [syncScript, tmpFull], { cwd: REPO_ROOT, stdio: "pipe" });
+      execFileSync("bash", [syncScript, "--panel", tmpPanel], { cwd: REPO_ROOT, stdio: "pipe" });
+
+      // Older kitCommit with current kitVersion (e.g. after ci/docs commits on agy-mcp-kit) must pass cleanly
+      const panelMetaPath = path.join(tmpPanel, ".agy-kit-sync.json");
+      const panelMeta = JSON.parse(fs.readFileSync(panelMetaPath, "utf8")) as {
+        kitVersion: string;
+        kitCommit: string;
+        files: Record<string, { source: string }>;
+      };
+      panelMeta.kitCommit = "0bfa748ff6259851225984d1bd29f518c8565d44";
+      const savedMetaRaw = `${JSON.stringify(panelMeta, null, 2)}\n`;
+      fs.writeFileSync(panelMetaPath, savedMetaRaw);
+
+      const cleanOut = execFileSync("bash", [syncScript, "--check", tmpFull, tmpPanel], {
+        cwd: REPO_ROOT,
+        encoding: "utf8",
+      });
+      assert.match(cleanOut, new RegExp(`verified 10 file\\(s\\) in ${path.basename(tmpFull)} \\(kitVersion ${expectedVer}\\)`));
+      assert.match(cleanOut, new RegExp(`verified 4 file\\(s\\) in ${path.basename(tmpPanel)} \\(kitVersion ${expectedVer}\\)`));
+
+      const cleanPanelOut = execFileSync("bash", [syncScript, "--check", "--panel", tmpPanel], {
+        cwd: REPO_ROOT,
+        encoding: "utf8",
+      });
+      assert.match(cleanPanelOut, /verified 4 file\(s\)/);
+      assert.equal(fs.readFileSync(panelMetaPath, "utf8"), savedMetaRaw, "--check must not mutate .agy-kit-sync.json");
+
+      const runExpectFail = (args: string[], cwd = REPO_ROOT): { status: number; output: string } => {
+        try {
+          execFileSync("bash", args, { cwd, stdio: "pipe" });
+          assert.fail(`Expected command to fail: bash ${args.join(" ")}`);
+        } catch (err) {
+          const e = err as { status?: number; stdout?: Buffer | string; stderr?: Buffer | string };
+          return {
+            status: e.status ?? 1,
+            output: `${String(e.stdout || "")}${String(e.stderr || "")}`,
+          };
+        }
+      };
+
+      // 1. Byte-level content drift (both length-changing and same-length single-byte mutation)
+      const tokensPath = path.join(tmpPanel, "panel/kit/tokens.css");
+      const origTokens = fs.readFileSync(tokensPath);
+      const mutatedSameLen = Buffer.from(origTokens);
+      mutatedSameLen[0] = mutatedSameLen[0] === 0x2f ? 0x2a : 0x2f;
+      fs.writeFileSync(tokensPath, mutatedSameLen);
+      const sameLenFail = runExpectFail([syncScript, "--check", "--panel", tmpPanel]);
+      assert.equal(sameLenFail.status, 1);
+      assert.match(sameLenFail.output, /panel\/kit\/tokens\.css \(<- panel\/tokens\.css\): byte drift/);
+
+      fs.writeFileSync(tokensPath, Buffer.concat([origTokens, Buffer.from("\n/* drift */\n")]));
+      const lenFail = runExpectFail([syncScript, "--check", tmpPanel]);
+      assert.equal(lenFail.status, 1);
+      assert.match(lenFail.output, /panel\/kit\/tokens\.css \(<- panel\/tokens\.css\): byte drift \(\d+ B != expected \d+ B\)/);
+      fs.writeFileSync(tokensPath, origTokens);
+
+      // 2. Missing synced file
+      const bridgePath = path.join(tmpPanel, "panel/kit/bridge.ts");
+      const origBridge = fs.readFileSync(bridgePath);
+      fs.rmSync(bridgePath);
+      const missingFail = runExpectFail([syncScript, "--check", tmpPanel]);
+      assert.equal(missingFail.status, 1);
+      assert.match(missingFail.output, /panel\/kit\/bridge\.ts \(<- panel\/bridge\.ts\): missing file/);
+      fs.writeFileSync(bridgePath, origBridge);
+
+      // 3. .agy-kit-sync.json kitVersion drift when all files match byte-for-byte
+      const staleMeta = { ...panelMeta, kitVersion: "0.0.1" };
+      fs.writeFileSync(panelMetaPath, `${JSON.stringify(staleMeta, null, 2)}\n`);
+      const verFail = runExpectFail([syncScript, "--check", tmpPanel]);
+      assert.equal(verFail.status, 1);
+      assert.match(verFail.output, new RegExp(`\\.agy-kit-sync\\.json: kitVersion drift \\(0\\.0\\.1 != ${expectedVer}\\)`));
+
+      // 4. Missing .agy-kit-sync.json falls back to manifest / --panel mapping and reports missing metadata + missing files
+      fs.rmSync(panelMetaPath);
+      fs.rmSync(bridgePath);
+      const noMetaPanelFail = runExpectFail([syncScript, "--check", "--panel", tmpPanel]);
+      assert.equal(noMetaPanelFail.status, 1);
+      assert.match(noMetaPanelFail.output, /\.agy-kit-sync\.json: missing sync metadata/);
+      assert.match(noMetaPanelFail.output, /panel\/kit\/bridge\.ts \(<- panel\/bridge\.ts\): missing file/);
+
+      // 5. Bare `sync-kit.sh --check` sibling auto-discovery in an isolated workspace
+      const wsKit = path.join(tmpWs, "agy-mcp-kit");
+      for (const rel of [
+        "Cargo.toml",
+        "kit-manifest.json",
+        "LICENSE",
+        "scripts/sync-kit.sh",
+        "scripts/check_sanitized.sh",
+        ".github/sanitize-patterns.txt",
+        "src/mcp_protocol.rs",
+        "src/swr_cache.rs",
+        "src/html_boot.rs",
+        "src/test_guard.rs",
+        "panel/tokens.css",
+        "panel/bridge.ts",
+        "panel/guard.ts",
+      ]) {
+        const dst = path.join(wsKit, rel);
+        fs.mkdirSync(path.dirname(dst), { recursive: true });
+        fs.copyFileSync(path.join(REPO_ROOT, rel), dst);
+      }
+      const wsSyncScript = path.join(wsKit, "scripts", "sync-kit.sh");
+
+      // Zero siblings -> fails closed with exit code 2
+      const emptyWsFail = runExpectFail([wsSyncScript, "--check"], wsKit);
+      assert.equal(emptyWsFail.status, 2);
+      assert.match(emptyWsFail.output, /no sibling plugin checkouts found/);
+
+      // Populate sibling plugin dirs (both local plugin-name and GitHub slug conventions)
+      const wsDeck = path.join(tmpWs, "agy-deck");
+      const wsRadar = path.join(tmpWs, "context-radar-mcp");
+      const wsClamSlug = path.join(tmpWs, "clam-guard");
+      fs.mkdirSync(wsDeck);
+      fs.mkdirSync(wsRadar);
+      fs.mkdirSync(wsClamSlug);
+      execFileSync("bash", [wsSyncScript, wsDeck], { cwd: wsKit, stdio: "pipe" });
+      execFileSync("bash", [wsSyncScript, "--panel", wsRadar, wsClamSlug], { cwd: wsKit, stdio: "pipe" });
+
+      const wsCleanOut = execFileSync("bash", [wsSyncScript, "--check"], { cwd: wsKit, encoding: "utf8" });
+      assert.match(wsCleanOut, /verified 10 file\(s\) in agy-deck/);
+      assert.match(wsCleanOut, /verified 4 file\(s\) in context-radar-mcp/);
+      assert.match(wsCleanOut, /verified 4 file\(s\) in clam-guard/);
+
+      // Drift in agy-deck must still check remaining siblings in the same pass before exiting 1
+      const deckMetaPath = path.join(wsDeck, ".agy-kit-sync.json");
+      const deckMeta = JSON.parse(fs.readFileSync(deckMetaPath, "utf8")) as {
+        kitVersion: string;
+        files: Record<string, { source: string }>;
+      };
+      // Duplicate tracked destinations sharing one source must all be checked
+      deckMeta.files["panel/kit/bridge-copy.ts"] = { source: "panel/bridge.ts" };
+      deckMeta.kitVersion = "0.4.7";
+      fs.writeFileSync(deckMetaPath, `${JSON.stringify(deckMeta, null, 2)}\n`);
+      const wsDriftRes = runExpectFail([wsSyncScript, "--check"], wsKit);
+      assert.equal(wsDriftRes.status, 1);
+      assert.match(wsDriftRes.output, new RegExp(`agy-deck/\\.agy-kit-sync\\.json: kitVersion drift \\(0\\.4\\.7 != ${expectedVer}\\)`));
+      assert.match(wsDriftRes.output, /agy-deck\/panel\/kit\/bridge-copy\.ts \(<- panel\/bridge\.ts\): missing file/);
+      assert.match(wsDriftRes.output, /verified 4 file\(s\) in context-radar-mcp/);
+      assert.match(wsDriftRes.output, /verified 4 file\(s\) in clam-guard/);
+    } finally {
+      fs.rmSync(tmpFull, { recursive: true, force: true });
+      fs.rmSync(tmpPanel, { recursive: true, force: true });
+      fs.rmSync(tmpWs, { recursive: true, force: true });
     }
   });
 

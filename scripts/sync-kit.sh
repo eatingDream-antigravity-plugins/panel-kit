@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Zero-external-dep standalone copy/update sync tool for agy-mcp-kit.
+# Zero-external-dep standalone copy/update sync & byte-parity check tool for agy-mcp-kit.
 #
 # Usage:
 #   ./scripts/sync-kit.sh [--panel] [--files f1,f2,...] [--map src=dest ...] <target-repo-dir> [...]
+#   ./scripts/sync-kit.sh --check [--panel] [--files f1,f2,...] [--map src=dest ...] [<target-repo-dir> ...]
 set -euo pipefail
 
 KIT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -12,21 +13,28 @@ usage() {
   cat >&2 <<'EOF'
 Usage:
   sync-kit.sh [--panel] [--files src1,src2,...] [--map src=dest ...] <target-repo-dir> [...]
+  sync-kit.sh --check [--panel] [--files src1,src2,...] [--map src=dest ...] [<target-repo-dir> ...]
 
 Options:
-  --panel            Sync the unified Lucid Indigo panel kit (panel/tokens.css,panel/bridge.ts,panel/guard.ts)
-  --files csv        Comma-separated canonical kit paths to sync
+  --check            Verify byte-for-byte kit file parity and .agy-kit-sync.json kitVersion
+                     (defaults to existing sibling plugin repos when <target-repo-dir> is omitted)
+  --panel            Select the unified Lucid Indigo panel kit (panel/tokens.css,panel/bridge.ts,panel/guard.ts)
+  --files csv        Comma-separated canonical kit paths to sync or check
   --map src=dest     Override destination path inside each target repo
 EOF
   exit 2
 }
 
+MODE="sync"
 FILES_CSV=""
 MAPS=()
 TARGET_DIRS=()
 
 while [ $# -gt 0 ]; do
   case "$1" in
+    --check)
+      MODE="check"
+      shift ;;
     --panel)
       if [ -n "$FILES_CSV" ]; then
         FILES_CSV="${FILES_CSV},panel/tokens.css,panel/bridge.ts,panel/guard.ts"
@@ -52,7 +60,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-export KIT_ROOT MANIFEST FILES_CSV
+export KIT_ROOT MANIFEST MODE FILES_CSV
 MAP_JOINED=""
 if [ ${#MAPS[@]} -gt 0 ]; then
   MAP_JOINED="$(printf '%s\n' "${MAPS[@]}")"
@@ -75,18 +83,26 @@ from pathlib import Path
 
 kit_root = Path(os.environ["KIT_ROOT"]).resolve()
 manifest_path = Path(os.environ["MANIFEST"])
+mode = os.environ.get("MODE", "sync").strip()
 files_csv = os.environ.get("FILES_CSV", "").strip()
 target_list = [l for l in os.environ.get("TARGETS_JOINED", "").splitlines() if l.strip()]
 map_lines = [l for l in os.environ.get("MAP_JOINED", "").splitlines() if l.strip()]
 
 O_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
 SYNC_META_NAME = ".agy-kit-sync.json"
+DEFAULT_SIBLING_SLOTS: tuple[tuple[str, ...], ...] = (
+    ("agy-deck",),
+    ("context-radar-mcp", "context-radar"),
+    ("mac-clamshell-mcp", "clam-guard"),
+    ("chrome-stream-mcp", "remote-cast"),
+    ("colab-mcp", "colab-deck"),
+)
 
 def fail(msg: str, code: int = 1) -> None:
     sys.stderr.write(f"sync-kit: {msg}\n")
     sys.exit(code)
 
-def read_text_nofollow(p: Path) -> str:
+def read_bytes_nofollow(p: Path) -> bytes:
     flags = os.O_RDONLY | O_NOFOLLOW
     try:
         fd = os.open(str(p), flags)
@@ -96,12 +112,15 @@ def read_text_nofollow(p: Path) -> str:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
             fail(f"expected regular file, refusing '{p}'")
-        with os.fdopen(fd, "r", encoding="utf-8") as f:
+        with os.fdopen(fd, "rb") as f:
             fd = -1
             return f.read()
     finally:
         if fd >= 0:
             os.close(fd)
+
+def read_text_nofollow(p: Path) -> str:
+    return read_bytes_nofollow(p).decode("utf-8")
 
 def atomic_write_bytes(dest_path: Path, data: bytes, file_mode: int | None = None) -> None:
     parent = dest_path.parent
@@ -201,12 +220,17 @@ def read_kit_commit() -> str:
     except Exception:
         return "uncommitted"
 
-def load_canonical_files() -> dict[str, str]:
+def load_canonical_files(expected_version: str) -> tuple[dict[str, str], dict[str, bytes]]:
     manifest = load_json_nofollow(manifest_path)
+    if mode == "check":
+        manifest_ver = manifest.get("version")
+        if manifest_ver != expected_version:
+            fail(f"kit-manifest.json version ({manifest_ver!r}) does not match Cargo.toml ({expected_version})")
     raw_files = manifest.get("files")
     if not isinstance(raw_files, dict) or not raw_files:
         fail(f"missing or invalid files map in {manifest_path}")
     out: dict[str, str] = {}
+    raw_bytes_by_src: dict[str, bytes] = {}
     for src, info in raw_files.items():
         if not isinstance(info, dict) or not isinstance(info.get("defaultDest"), str):
             fail(f"malformed entry for '{src}' in {manifest_path}")
@@ -214,26 +238,36 @@ def load_canonical_files() -> dict[str, str]:
         if not src_path.is_file() or src_path.is_symlink():
             fail(f"missing or invalid canonical kit file: {src}")
         out[src] = info["defaultDest"]
-    return out
+        raw_bytes_by_src[src] = read_bytes_nofollow(src_path)
+    return out, raw_bytes_by_src
+
+def resolve_default_siblings() -> list[str]:
+    parent_dir = kit_root.parent
+    discovered: list[str] = []
+    for candidates in DEFAULT_SIBLING_SLOTS:
+        for name in candidates:
+            cand = parent_dir / name
+            if cand.is_symlink():
+                fail(f"refusing symlinked sibling target directory: {cand}")
+            if cand.is_dir():
+                discovered.append(str(cand))
+                break
+    return discovered
+
+kit_version = read_kit_version()
+canonical_files, canonical_bytes = load_canonical_files(kit_version)
 
 if not target_list:
-    fail("<target-repo-dir> is required", code=2)
+    if mode == "check":
+        target_list = resolve_default_siblings()
+        if not target_list:
+            fail("no <target-repo-dir> specified and no sibling plugin checkouts found", code=2)
+    else:
+        fail("<target-repo-dir> is required", code=2)
 
-canonical_files = load_canonical_files()
-kit_version = read_kit_version()
-kit_commit = read_kit_commit()
+kit_commit = read_kit_commit() if mode == "sync" else ""
 
-def process_target(target_raw: str) -> None:
-    target_raw_path = Path(target_raw)
-    if target_raw_path.is_symlink():
-        fail(f"refusing symlinked target directory: {target_raw}")
-    target_dir = target_raw_path.resolve()
-    if not target_dir.is_dir():
-        fail(f"target directory does not exist: {target_dir}")
-
-    sync_file = target_dir / SYNC_META_NAME
-    validate_sync_file(sync_file)
-
+def parse_custom_maps(target_dir: Path) -> dict[str, str]:
     custom_maps: dict[str, str] = {}
     for item in map_lines:
         if "=" not in item:
@@ -244,21 +278,13 @@ def process_target(target_raw: str) -> None:
             fail(f"unknown kit source in --map: '{s}'", code=2)
         validate_dest_rel(target_dir, d)
         custom_maps[s] = d
+    return custom_maps
 
-    prev_files: dict[str, dict[str, str]] = {}
-    if sync_file.exists():
-        prev = load_json_nofollow(sync_file)
-        raw_prev = prev.get("files", {})
-        if not isinstance(raw_prev, dict):
-            fail(f"malformed files map in {sync_file}")
-        for dest, info in raw_prev.items():
-            validate_dest_rel(target_dir, dest)
-            if not isinstance(info, dict) or not isinstance(info.get("source"), str):
-                fail(f"malformed entry for '{dest}' in {sync_file}")
-            prev_files[dest] = {"source": info["source"]}
-
+def select_files(
+    prev_files: dict[str, dict[str, str]],
+    custom_maps: dict[str, str],
+) -> list[tuple[str, str]]:
     prev_dest_by_src = {info["source"]: dest for dest, info in prev_files.items()}
-
     selected: list[tuple[str, str]] = []
     if files_csv:
         seen_srcs: set[str] = set()
@@ -280,9 +306,14 @@ def process_target(target_raw: str) -> None:
         seen_srcs = set()
         for dest, info in sorted(prev_files.items()):
             src = info["source"]
-            if src in canonical_files and src not in seen_srcs:
-                selected.append((src, custom_maps.get(src, dest)))
-                seen_srcs.add(src)
+            if src in canonical_files:
+                if src in custom_maps:
+                    if src not in seen_srcs:
+                        selected.append((src, custom_maps[src]))
+                        seen_srcs.add(src)
+                else:
+                    selected.append((src, dest))
+                    seen_srcs.add(src)
         for src, dest in custom_maps.items():
             if src not in seen_srcs:
                 selected.append((src, dest))
@@ -293,6 +324,128 @@ def process_target(target_raw: str) -> None:
     else:
         for src, default_dest in canonical_files.items():
             selected.append((src, custom_maps.get(src, prev_dest_by_src.get(src, default_dest))))
+    return selected
+
+def check_target(target_raw: str) -> bool:
+    target_raw_path = Path(target_raw)
+    if target_raw_path.is_symlink():
+        fail(f"refusing symlinked target directory: {target_raw}")
+    target_dir = target_raw_path.resolve()
+    if not target_dir.is_dir():
+        fail(f"target directory does not exist: {target_dir}")
+
+    target_label = target_dir.name
+    sync_file = target_dir / SYNC_META_NAME
+    validate_sync_file(sync_file)
+    custom_maps = parse_custom_maps(target_dir)
+
+    drifted: list[str] = []
+    prev_files: dict[str, dict[str, str]] = {}
+    has_sync_meta = sync_file.exists()
+
+    if has_sync_meta:
+        prev = load_json_nofollow(sync_file)
+        actual_schema = prev.get("schemaVersion")
+        if actual_schema != 1:
+            drifted.append(f"  {target_label}/{SYNC_META_NAME}: schemaVersion drift ({actual_schema!r} != 1)")
+        actual_kit = prev.get("kit")
+        if actual_kit != "agy-mcp-kit":
+            drifted.append(f"  {target_label}/{SYNC_META_NAME}: kit drift ({actual_kit!r} != 'agy-mcp-kit')")
+        actual_ver = prev.get("kitVersion")
+        if actual_ver != kit_version:
+            ver_disp = actual_ver if isinstance(actual_ver, str) and actual_ver else repr(actual_ver)
+            drifted.append(f"  {target_label}/{SYNC_META_NAME}: kitVersion drift ({ver_disp} != {kit_version})")
+
+        raw_prev = prev.get("files")
+        if not isinstance(raw_prev, dict) or not raw_prev:
+            drifted.append(f"  {target_label}/{SYNC_META_NAME}: missing or empty files map")
+        else:
+            seen_prev_low: dict[str, str] = {}
+            for dest, info in sorted(raw_prev.items()):
+                validate_dest_rel(target_dir, dest)
+                dest_low = dest.lower()
+                if dest_low in seen_prev_low:
+                    drifted.append(
+                        f"  {target_label}/{dest}: case-colliding tracked destination with '{seen_prev_low[dest_low]}'"
+                    )
+                    continue
+                seen_prev_low[dest_low] = dest
+                if not isinstance(info, dict) or not isinstance(info.get("source"), str):
+                    drifted.append(f"  {target_label}/{SYNC_META_NAME}: malformed entry for '{dest}'")
+                    continue
+                src_name = info["source"]
+                if src_name not in canonical_files:
+                    if not files_csv:
+                        drifted.append(
+                            f"  {target_label}/{dest}: unknown kit source '{src_name}' in {SYNC_META_NAME}"
+                        )
+                    continue
+                prev_files[dest] = {"source": src_name}
+    else:
+        drifted.append(f"  {target_label}/{SYNC_META_NAME}: missing sync metadata (expected kitVersion {kit_version})")
+
+    selected = select_files(prev_files, custom_maps)
+    dest_seen: dict[str, tuple[str, str]] = {}
+    for src, dest in selected:
+        dest_path = validate_dest_rel(target_dir, dest)
+        dest_low = dest.lower()
+        if dest_low in dest_seen:
+            orig_dest, orig_src = dest_seen[dest_low]
+            fail(f"duplicate or case-colliding destination path '{dest}' (collides with '{orig_dest}' for '{orig_src}')")
+        dest_seen[dest_low] = (dest, src)
+
+        if has_sync_meta and prev_files and dest not in prev_files and src not in custom_maps:
+            drifted.append(f"  {target_label}/{SYNC_META_NAME}: untracked destination '{dest}' (<- {src})")
+
+        if not dest_path.exists():
+            drifted.append(f"  {target_label}/{dest} (<- {src}): missing file")
+            continue
+        if not dest_path.is_file():
+            drifted.append(f"  {target_label}/{dest} (<- {src}): expected regular file")
+            continue
+
+        actual_bytes = read_bytes_nofollow(dest_path)
+        expected_bytes = canonical_bytes[src]
+        if actual_bytes != expected_bytes:
+            if len(actual_bytes) != len(expected_bytes):
+                drifted.append(
+                    f"  {target_label}/{dest} (<- {src}): byte drift ({len(actual_bytes)} B != expected {len(expected_bytes)} B)"
+                )
+            else:
+                drifted.append(f"  {target_label}/{dest} (<- {src}): byte drift ({len(actual_bytes)} B)")
+
+    if drifted:
+        sys.stderr.write(f"sync-kit: drift detected in {target_label}:\n" + "\n".join(drifted) + "\n")
+        return False
+
+    print(f"sync-kit: verified {len(selected)} file(s) in {target_label} (kitVersion {kit_version})")
+    return True
+
+def sync_target(target_raw: str) -> None:
+    target_raw_path = Path(target_raw)
+    if target_raw_path.is_symlink():
+        fail(f"refusing symlinked target directory: {target_raw}")
+    target_dir = target_raw_path.resolve()
+    if not target_dir.is_dir():
+        fail(f"target directory does not exist: {target_dir}")
+
+    sync_file = target_dir / SYNC_META_NAME
+    validate_sync_file(sync_file)
+    custom_maps = parse_custom_maps(target_dir)
+
+    prev_files: dict[str, dict[str, str]] = {}
+    if sync_file.exists():
+        prev = load_json_nofollow(sync_file)
+        raw_prev = prev.get("files", {})
+        if not isinstance(raw_prev, dict):
+            fail(f"malformed files map in {sync_file}")
+        for dest, info in raw_prev.items():
+            validate_dest_rel(target_dir, dest)
+            if not isinstance(info, dict) or not isinstance(info.get("source"), str):
+                fail(f"malformed entry for '{dest}' in {sync_file}")
+            prev_files[dest] = {"source": info["source"]}
+
+    selected = select_files(prev_files, custom_maps)
 
     selected_srcs = {src for src, _ in selected}
     dest_seen: dict[str, tuple[str, str]] = {}
@@ -320,7 +473,7 @@ def process_target(target_raw: str) -> None:
         validate_dest_rel(target_dir, dest)
         dest_path.parent.mkdir(parents=True, exist_ok=True)
         validate_dest_rel(target_dir, dest)
-        raw_bytes = src_path.read_bytes()
+        raw_bytes = canonical_bytes[src]
         src_mode = src_path.stat().st_mode
         atomic_write_bytes(dest_path, raw_bytes, file_mode=src_mode)
         for old_dest, old_info in list(synced_record.items()):
@@ -339,6 +492,14 @@ def process_target(target_raw: str) -> None:
     atomic_write_bytes(sync_file, (json.dumps(sync_payload, indent=2) + "\n").encode("utf-8"))
     print(f"sync-kit: synced {len(validated_plan)} file(s) into {target_dir} ({len(synced_record)} tracked in {SYNC_META_NAME})")
 
-for target_item in target_list:
-    process_target(target_item)
+if mode == "check":
+    all_ok = True
+    for target_item in target_list:
+        if not check_target(target_item):
+            all_ok = False
+    if not all_ok:
+        sys.exit(1)
+else:
+    for target_item in target_list:
+        sync_target(target_item)
 PY

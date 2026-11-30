@@ -55,7 +55,7 @@ Only depends on `serde` and `serde_json`. Every module is self-contained so it c
 - `is_safe_js_identifier(name: &str) -> bool` — validates plain ASCII JS identifiers while rejecting prototype-polluting keys and ES reserved keywords.
 - `HtmlLoader::new(embedded_html, placeholder, candidate_paths)` & `HtmlLoader::with_env_and_exe_fallback(...)`
   - `prewarm()`, `load() -> Arc<CompiledTemplate>`, `render_boot(global_var, &data) -> String`
-  - Opens each candidate `File` once (`file.metadata()` + `4 MiB` cap) and caches by `(path, mtime_ns, size)` with zero disk reads on warm hits.
+  - Opens each candidate `File` once (`file.metadata()` + `10 MiB` cap) and caches by `(path, mtime_ns, size)` with zero disk reads on warm hits.
 - `escape_json_for_inline_script(raw_json)` & `serialize_boot_json(&val)` — escapes `<`, `>`, `&`, `U+2028`, `U+2029` to neutralize `</script>` and `<!--`.
 
 ### `src/test_guard.rs`
@@ -88,19 +88,23 @@ Single Source of Truth stylesheet defining all 22 **Lucid Indigo** two-letter to
   - `autoResize` defaults to `false` and only sends `ui/notifications/size-changed` when `autoResize: true` AND `hostContext.containerDimensions.maxHeight != null` (zero spam in side panes).
 
 ### `panel/guard.ts`
-- ESM API: `assertPanelInvariants(html, { maxBytes = 10485760, hardMaxBytes = 10485760, warnBytes = 5242880, bootPlaceholder = null, skipJsParse = false, allowEmptyAppRoot = false })`, `checkPanelInvariants(html, opts)`, `checkI18nParity(enMap, zhMap)`, `assertI18nParity(enMap, zhMap)`, `checkEnNoCjk(enMap, { allowKeys })`, and `assertEnNoCjk(enMap, { allowKeys })`.
-- CLI: `node panel/guard.ts <path/to/panel.html> [--max-bytes 10485760] [--allow-empty-app-root]` (fails closed with exit code `2` on unknown `--*` flags).
-- Enforces: SEP-1865 byte limit (`10 MiB` / `10,485,760` B hard, `5 MiB` / `5,242,880` B warn), single inline `<script>` or `<script type="module">` (syntax-checked), HTML comment stripping before tag checks, strict directive-bounded `<head>` CSP `default-src 'none'`, 0 external URLs (`http(s)://`, `ws(s)://`, protocol-relative `//` in HTML/CSS/JS), canonical Dark (`#0B0D12` + `color-scheme:dark`) or Light (`data-theme="light"` + `#F8FAFD` + `color-scheme:light`) SSR `<html>`/`<meta>`/`<body>` locks, 0 `--color-background-primary` on `html`/`body` background, non-empty Frame-0 `.boot-frame` shell inside `<div id="app">` before `<script>` (unless `allowEmptyAppRoot: true`), 0 `prefers-color-scheme`, 0 `opacity:0`/`0%`/`!important` in `@keyframes`/`@-webkit-keyframes`, 0 `innerHTML`/`outerHTML` (`=`/`+=`/bracket) or `insertAdjacentHTML`/`document.write`/`createContextualFragment`/`parseFromString`, 0 `--buncss-*`, all 22 Lucid Indigo tokens in both themes across concatenated comment-stripped `<style>` blocks + canonical dark (`--bg: #0B0D12`, `--ac: #6895FF`, `--ok: #34D399`) and light (`--bg: #F8FAFD`, `--ac: #2952CC`, `--ok: #059669`) values, `prefers-reduced-motion: reduce`, 1:1 EN/ZH translation key & `{placeholder}` parity, and zero stray CJK characters in EN copy.
+- ESM API: `assertPanelInvariants(html, { maxBytes = 10485760, hardMaxBytes = 10485760, warnBytes = 5242880, bootPlaceholder = null, skipJsParse = false, allowEmptyAppRoot = false, forbidParallelRpcBursts = false })`, `checkPanelInvariants(html, opts)`, `checkRpcSerialization(source, { fileName, methods })`, `assertRpcSerialization(source, { fileName, methods })`, `checkI18nParity(enMap, zhMap)`, `assertI18nParity(enMap, zhMap)`, `checkEnNoCjk(enMap, { allowKeys })`, and `assertEnNoCjk(enMap, { allowKeys })`.
+- CLI: `node panel/guard.ts <path/to/panel.html> [--max-bytes 10485760] [--allow-empty-app-root] [--forbid-parallel-rpc]` (fails closed with exit code `2` on unknown `--*` flags).
+- Enforces: SEP-1865 byte limit (`10 MiB` / `10,485,760` B hard, `5 MiB` / `5,242,880` B warn), single inline `<script>` or `<script type="module">` (syntax-checked, plus optional parallel `Promise.all` / `Promise.allSettled` `.callTool` / `.callServerTool` burst detection via `checkRpcSerialization` / `forbidParallelRpcBursts`), HTML comment stripping before tag checks, strict directive-bounded `<head>` CSP `default-src 'none'`, 0 external URLs (`http(s)://`, `ws(s)://`, protocol-relative `//` in HTML/CSS/JS), canonical Dark (`#0B0D12` + `color-scheme:dark`) or Light (`data-theme="light"` + `#F8FAFD` + `color-scheme:light`) SSR `<html>`/`<meta>`/`<body>` locks, 0 `--color-background-primary` on `html`/`body` background, non-empty Frame-0 `.boot-frame` shell inside `<div id="app">` before `<script>` (unless `allowEmptyAppRoot: true`), 0 `prefers-color-scheme`, 0 `opacity:0`/`0%`/`!important` in `@keyframes`/`@-webkit-keyframes`, 0 `innerHTML`/`outerHTML` (`=`/`+=`/bracket) or `insertAdjacentHTML`/`document.write`/`createContextualFragment`/`parseFromString`, 0 `--buncss-*`, all 22 Lucid Indigo tokens in both themes across concatenated comment-stripped `<style>` blocks + canonical dark (`--bg: #0B0D12`, `--ac: #6895FF`, `--ok: #34D399`) and light (`--bg: #F8FAFD`, `--ac: #2952CC`, `--ok: #059669`) values, `prefers-reduced-motion: reduce`, 1:1 EN/ZH translation key & `{placeholder}` parity, and zero stray CJK characters in EN copy.
 
 ---
 
 ## 3. Sync Tooling (`scripts/sync-kit.sh`)
 
 ```sh
-# Sync unified Lucid Indigo panel kit (tokens.css, bridge.ts, guard.ts) into all 4 plugins at once
-./scripts/sync-kit.sh --panel ../context-radar ../clam-guard ../remote-cast ../colab-deck
+# Sync unified Lucid Indigo panel kit (tokens.css, bridge.ts, guard.ts) into sibling plugin checkouts
+./scripts/sync-kit.sh --panel ../context-radar-mcp ../mac-clamshell-mcp ../chrome-stream-mcp ../colab-mcp
 
-# Sync all canonical kit files into a target repo
+# Verify byte-for-byte parity and .agy-kit-sync.json kitVersion across sibling checkouts (or pass <dir>...)
+./scripts/sync-kit.sh --check
+./scripts/sync-kit.sh --check --panel /path/to/plugin-repo
+
+# Sync all canonical kit files into a new repo (or re-sync an existing .agy-kit-sync.json subset)
 ./scripts/sync-kit.sh /path/to/plugin-repo
 
 # Sync a selective subset with custom destination mapping
@@ -108,9 +112,6 @@ Single Source of Truth stylesheet defining all 22 **Lucid Indigo** two-letter to
   --files src/mcp_protocol.rs,panel/tokens.css,panel/bridge.ts,panel/guard.ts \
   --map panel/bridge.ts=panel/bridge.ts \
   /path/to/plugin-repo
-
-# Re-sync using the target repo's existing .agy-kit-sync.json file mapping
-./scripts/sync-kit.sh /path/to/plugin-repo
 ```
 
 Default destination map:

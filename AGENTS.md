@@ -6,7 +6,7 @@ Guidance for AI coding agents working in `agy-mcp-kit` (**Panel Kit**). See [llm
 
 - `src/` (`lib.rs`, `mcp_protocol.rs`, `swr_cache.rs`, `html_boot.rs`, `test_guard.rs`) — Zero-bloat Rust MCP runtime primitives (`serde` + `serde_json` only; MSRV 1.75).
 - `panel/` (`tokens.css`, `bridge.ts`, `guard.ts`, `test/kit.test.ts`) — Lucid Indigo dark-first panel tokens, strict `PostMessage` bridge, and browserless CSP/size/i18n guard.
-- `scripts/sync-kit.sh`, `kit-manifest.json` — Standalone vendor copy/update sync (`--panel`, `--files`, `--map`).
+- `scripts/sync-kit.sh`, `kit-manifest.json` — Standalone vendor copy/update sync and byte-parity drift check (`--check`, `--panel`, `--files`, `--map`).
 - `scripts/check_sanitized.sh`, `.github/sanitize-patterns.txt` — Redacted POSIX ERE sanitization guard synced across plugins.
 
 ## Build, Test & Security Gates (run before every PR)
