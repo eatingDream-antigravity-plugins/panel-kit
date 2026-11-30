@@ -59,24 +59,25 @@ npm ci --ignore-scripts && npm run typecheck && npm test
 ./scripts/check_sanitized.sh
 ```
 
-**2 · Sync the unified Lucid Indigo panel kit into one or all plugins**
+**2 · Sync the unified Lucid Indigo panel kit and check for drift**
 
 ```sh
-./scripts/sync-kit.sh --panel ../context-radar ../clam-guard ../remote-cast ../colab-deck
+./scripts/sync-kit.sh --panel ../context-radar-mcp ../mac-clamshell-mcp ../chrome-stream-mcp ../colab-mcp
+./scripts/sync-kit.sh --check
 ```
 
 **3 · Validate a built single-file panel HTML and EN/ZH copy**
 
 ```sh
-node panel/guard.ts ../clam-guard/panel/dist/panel.html --max-bytes 10485760
+node panel/guard.ts ../mac-clamshell-mcp/panel/dist/panel.html --max-bytes 10485760
 node -e 'import("./panel/guard.ts").then(g => { g.assertI18nParity(en, zh); g.assertEnNoCjk(en); })'
 ```
 
-<sub>Every sync records the source version and commit in <code>.agy-kit-sync.json</code> while keeping each plugin's <code>Cargo.lock</code> standalone. Use <code>--files ...</code> or <code>--map src=dest</code> for custom subsets.</sub>
+<sub>Every sync records the source version and commit in <code>.agy-kit-sync.json</code> while keeping each plugin's <code>Cargo.lock</code> standalone. Run <code>./scripts/sync-kit.sh --check</code> (auto-discovers sibling checkouts whether named by plugin dir or GitHub slug, or pass <code>&lt;dir&gt;...</code>) to verify byte parity and <code>kitVersion</code>; use <code>--files ...</code> or <code>--map src=dest</code> for custom subsets.</sub>
 
 ## For AI Agents
 
-All Rust signatures, JS bridge options, `checkI18nParity` / `checkEnNoCjk` APIs, and `--panel` / `--files` / `--map` sync flags live in the agent reference:
+All Rust signatures, JS bridge options, `checkI18nParity` / `checkEnNoCjk` APIs, and `--check` / `--panel` / `--files` / `--map` sync flags live in the agent reference:
 
 > *"Read [`llms.txt`](llms.txt) and [`docs/ai-guide.md`](docs/ai-guide.md) before syncing modules or wiring `agy-mcp-kit` checks into an Antigravity plugin."*
 

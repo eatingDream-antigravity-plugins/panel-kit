@@ -55,7 +55,7 @@ Only depends on `serde` and `serde_json`. Every module is self-contained so it c
 - `is_safe_js_identifier(name: &str) -> bool` — validates plain ASCII JS identifiers while rejecting prototype-polluting keys and ES reserved keywords.
 - `HtmlLoader::new(embedded_html, placeholder, candidate_paths)` & `HtmlLoader::with_env_and_exe_fallback(...)`
   - `prewarm()`, `load() -> Arc<CompiledTemplate>`, `render_boot(global_var, &data) -> String`
-  - Opens each candidate `File` once (`file.metadata()` + `4 MiB` cap) and caches by `(path, mtime_ns, size)` with zero disk reads on warm hits.
+  - Opens each candidate `File` once (`file.metadata()` + `10 MiB` cap) and caches by `(path, mtime_ns, size)` with zero disk reads on warm hits.
 - `escape_json_for_inline_script(raw_json)` & `serialize_boot_json(&val)` — escapes `<`, `>`, `&`, `U+2028`, `U+2029` to neutralize `</script>` and `<!--`.
 
 ### `src/test_guard.rs`
@@ -97,10 +97,14 @@ Single Source of Truth stylesheet defining all 22 **Lucid Indigo** two-letter to
 ## 3. Sync Tooling (`scripts/sync-kit.sh`)
 
 ```sh
-# Sync unified Lucid Indigo panel kit (tokens.css, bridge.ts, guard.ts) into all 4 plugins at once
-./scripts/sync-kit.sh --panel ../context-radar ../clam-guard ../remote-cast ../colab-deck
+# Sync unified Lucid Indigo panel kit (tokens.css, bridge.ts, guard.ts) into sibling plugin checkouts
+./scripts/sync-kit.sh --panel ../context-radar-mcp ../mac-clamshell-mcp ../chrome-stream-mcp ../colab-mcp
 
-# Sync all canonical kit files into a target repo
+# Verify byte-for-byte parity and .agy-kit-sync.json kitVersion across sibling checkouts (or pass <dir>...)
+./scripts/sync-kit.sh --check
+./scripts/sync-kit.sh --check --panel /path/to/plugin-repo
+
+# Sync all canonical kit files into a new repo (or re-sync an existing .agy-kit-sync.json subset)
 ./scripts/sync-kit.sh /path/to/plugin-repo
 
 # Sync a selective subset with custom destination mapping
@@ -108,9 +112,6 @@ Single Source of Truth stylesheet defining all 22 **Lucid Indigo** two-letter to
   --files src/mcp_protocol.rs,panel/tokens.css,panel/bridge.ts,panel/guard.ts \
   --map panel/bridge.ts=panel/bridge.ts \
   /path/to/plugin-repo
-
-# Re-sync using the target repo's existing .agy-kit-sync.json file mapping
-./scripts/sync-kit.sh /path/to/plugin-repo
 ```
 
 Default destination map:

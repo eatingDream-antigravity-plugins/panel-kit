@@ -59,24 +59,25 @@ npm ci --ignore-scripts && npm run typecheck && npm test
 ./scripts/check_sanitized.sh
 ```
 
-**2 · 一键同步静夜靛蓝面板套件到目标插件仓库**
+**2 · 一键同步静夜靛蓝面板套件并校验零漂移**
 
 ```sh
-./scripts/sync-kit.sh --panel ../context-radar ../clam-guard ../remote-cast ../colab-deck
+./scripts/sync-kit.sh --panel ../context-radar-mcp ../mac-clamshell-mcp ../chrome-stream-mcp ../colab-mcp
+./scripts/sync-kit.sh --check
 ```
 
 **3 · 校验编译后的单文件 `panel.html` 与中英文文案**
 
 ```sh
-node panel/guard.ts ../clam-guard/panel/dist/panel.html --max-bytes 10485760
+node panel/guard.ts ../mac-clamshell-mcp/panel/dist/panel.html --max-bytes 10485760
 node -e 'import("./panel/guard.ts").then(g => { g.assertI18nParity(en, zh); g.assertEnNoCjk(en); })'
 ```
 
-<sub>每次同步都会将源版本与 commit 记录到目标仓库的 <code>.agy-kit-sync.json</code>，同时保持各插件 <code>Cargo.lock</code> 完全独立。支持 <code>--files ...</code> 或 <code>--map src=dest</code> 自定义同步范围。</sub>
+<sub>每次同步都会将源版本与 commit 记录到目标仓库的 <code>.agy-kit-sync.json</code>，同时保持各插件 <code>Cargo.lock</code> 完全独立。可执行 <code>./scripts/sync-kit.sh --check</code>（自动发现同级插件目录或 GitHub 仓库同名检出，也可显式传入 <code>&lt;dir&gt;...</code>）校验字节一致性与 <code>kitVersion</code>；支持 <code>--files ...</code> 或 <code>--map src=dest</code> 自定义同步范围。</sub>
 
 ## 给 AI Agent 使用
 
-完整的 Rust 类型签名、JS 桥接参数、`checkI18nParity` / `checkEnNoCjk` API 与 `--panel` / `--files` / `--map` 同步细节见 Agent 参考文档：
+完整的 Rust 类型签名、JS 桥接参数、`checkI18nParity` / `checkEnNoCjk` API 与 `--check` / `--panel` / `--files` / `--map` 同步细节见 Agent 参考文档：
 
 > *「请先阅读 [`llms.txt`](llms.txt) 和 [`docs/ai-guide.md`](docs/ai-guide.md)，再将 `agy-mcp-kit` 模块与校验门禁同步接入目标插件。」*
 

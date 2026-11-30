@@ -19,5 +19,5 @@
 - [panel/guard.ts](panel/guard.ts): Shared Panel QA & i18n gate (`assertPanelInvariants`, `<script>` / `<script type="module">`, Dark `#0B0D12` & Light `#F8FAFD` SSR root locks, Frame-0 `.boot-frame`, `checkI18nParity`, `checkEnNoCjk`, 10 MiB / 10,485,760 B SEP-1865 limit, CLI + ESM)
 
 ## Sync & Hygiene Scripts
-- [scripts/sync-kit.sh](scripts/sync-kit.sh): Vendor canonical files into one or more target repos (`--panel`, `--files`, `--map`)
+- [scripts/sync-kit.sh](scripts/sync-kit.sh): Vendor canonical files into one or more target repos or verify zero byte/version drift (`--check`, `--panel`, `--files`, `--map`)
 - [scripts/check_sanitized.sh](scripts/check_sanitized.sh): Fail-closed, redacted sanitization guard
