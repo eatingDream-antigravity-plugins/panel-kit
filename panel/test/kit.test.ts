@@ -1224,6 +1224,167 @@ describe("agy-mcp-kit Panel Bridge (SEP-1865)", () => {
     assert.deepEqual(themeEvents, ["dark"]);
     assert.equal(ctxEvents.length, 0);
   });
+
+  it("does not restore hostCtxChain when close() runs inside sync part of async callback and drops pre-reset tasks across handshake retry", async () => {
+    // 1. close() called synchronously inside onhostthemechanged before returning a never-settling promise
+    const env1 = makeFakeEnv();
+    const parent1: BridgeTargetWindow = {
+      postMessage(rawMsg: unknown) {
+        const msg = rawMsg as { method?: string; id?: number };
+        if (msg.method === "ui/initialize") {
+          setImmediate(() =>
+            env1.win.emit("message", {
+              source: parent1,
+              origin: "https://agy.host",
+              data: {
+                jsonrpc: "2.0",
+                id: msg.id,
+                result: {
+                  protocolVersion: LATEST_PROTOCOL_VERSION,
+                  hostCapabilities: { serverTools: {} },
+                  hostContext: { theme: "dark" },
+                },
+              },
+            })
+          );
+        }
+      },
+    };
+    env1.win.parent = parent1;
+    const app1 = App({ name: "close-chain", version: "0.4.5" }, {}, { window: env1.win, document: env1.doc });
+    await app1.connect();
+
+    const delivered1: Array<Record<string, unknown>> = [];
+    let closedOnce = false;
+    app1.onhostthemechanged = () => {
+      if (!closedOnce) {
+        closedOnce = true;
+        app1.close();
+        return new Promise<void>(() => {
+          // Intentionally never settles
+        });
+      }
+      return undefined;
+    };
+    app1.onhostcontextchanged = (delta) => {
+      delivered1.push(delta as Record<string, unknown>);
+    };
+
+    env1.win.emit("message", {
+      source: parent1,
+      origin: "https://agy.host",
+      data: {
+        jsonrpc: "2.0",
+        method: "ui/notifications/host-context-changed",
+        params: { theme: "light", locale: "zh" },
+      },
+    });
+    await new Promise((r) => setImmediate(r));
+    assert.equal(app1.isConnected(), false);
+    assert.equal(delivered1.length, 0);
+
+    // Reconnect and deliver a new notification: must NOT stall behind the closed connection's pending promise
+    await app1.connect();
+    env1.win.emit("message", {
+      source: parent1,
+      origin: "https://agy.host",
+      data: {
+        jsonrpc: "2.0",
+        method: "ui/notifications/host-context-changed",
+        params: { theme: "light", locale: "en" },
+      },
+    });
+    await new Promise((r) => setImmediate(r));
+    assert.deepEqual(delivered1, [{ theme: "light", locale: "en" }]);
+    app1.close();
+
+    // 2. Handshake retry calls resetConnectionState() without bumping connEpoch:
+    //    a pre-reset task awaiting onhostthemechanged must NOT deliver stale context after retry succeeds.
+    const env2 = makeFakeEnv();
+    let initAttempt = 0;
+    const parent2: BridgeTargetWindow = {
+      postMessage(rawMsg: unknown) {
+        const msg = rawMsg as { method?: string; id?: number };
+        if (msg.method === "ui/initialize") {
+          initAttempt += 1;
+          const attempt = initAttempt;
+          setTimeout(() => {
+            if (attempt === 1) {
+              // Emit a host-context-changed notification before attempt 1 fails with unsupported protocol
+              env2.win.emit("message", {
+                source: parent2,
+                origin: "https://agy.host",
+                data: {
+                  jsonrpc: "2.0",
+                  method: "ui/notifications/host-context-changed",
+                  params: { theme: "light", locale: "stale-locale" },
+                },
+              });
+            }
+            env2.win.emit("message", {
+              source: parent2,
+              origin: "https://agy.host",
+              data: {
+                jsonrpc: "2.0",
+                id: msg.id,
+                result: {
+                  protocolVersion: attempt === 1 ? "2020-01-01" : LATEST_PROTOCOL_VERSION,
+                  hostCapabilities: { serverTools: {} },
+                  hostContext: { theme: "dark", locale: "fresh-locale" },
+                },
+              },
+            });
+          }, 5);
+        }
+      },
+    };
+    env2.win.parent = parent2;
+    const app2 = App({ name: "retry-reset", version: "0.4.5" }, {}, { window: env2.win, document: env2.doc });
+
+    let releaseStaleTheme!: () => void;
+    let firstThemeCall = true;
+    const delivered2: Array<{ delta: Record<string, unknown>; locale?: string }> = [];
+    app2.onhostthemechanged = async () => {
+      if (firstThemeCall) {
+        firstThemeCall = false;
+        await new Promise<void>((resolve) => {
+          releaseStaleTheme = resolve;
+        });
+      }
+    };
+    app2.onhostcontextchanged = (delta, merged) => {
+      delivered2.push({
+        delta: delta as Record<string, unknown>,
+        locale: merged.locale as string | undefined,
+      });
+    };
+
+    await app2.connect({ retries: 1, retryDelayMs: 5, timeoutMs: 200 });
+    assert.equal(initAttempt, 2);
+    assert.equal(app2.isConnected(), true);
+    assert.equal(app2.getHostContext()?.locale, "fresh-locale");
+
+    // Deliver and complete a fresh notification on the retried connection (clears pendingHostCtxEvents)
+    env2.win.emit("message", {
+      source: parent2,
+      origin: "https://agy.host",
+      data: {
+        jsonrpc: "2.0",
+        method: "ui/notifications/host-context-changed",
+        params: { containerDimensions: { width: 380 } },
+      },
+    });
+    await new Promise((r) => setImmediate(r));
+    assert.equal(delivered2.length, 1);
+    assert.equal(delivered2[0]?.locale, "fresh-locale");
+
+    // Now resolve the pre-reset onhostthemechanged promise from attempt 1: must be dropped!
+    releaseStaleTheme();
+    await new Promise((r) => setImmediate(r));
+    assert.equal(delivered2.length, 1);
+    assert.equal(delivered2[0]?.locale, "fresh-locale");
+    app2.close();
+  });
 });
 
 describe("agy-mcp-kit Panel QA Gate (guard.ts) & tokens.css", () => {
