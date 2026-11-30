@@ -40,9 +40,11 @@ import {
   assertEnNoCjk,
   assertI18nParity,
   assertPanelInvariants,
+  assertRpcSerialization,
   checkEnNoCjk,
   checkI18nParity,
   checkPanelInvariants,
+  checkRpcSerialization,
 } from "../guard.ts";
 import type { I18nMap, PanelGuardOptions } from "../guard.ts";
 
@@ -1757,6 +1759,106 @@ describe("agy-mcp-kit Panel QA Gate (guard.ts) & tokens.css", () => {
       () => assertEnNoCjk({ a: "Hello 世界" }),
       /EN no-CJK gate failed/
     );
+  });
+
+  it("detects unserialized parallel Promise.all / Promise.allSettled RPC bursts while preserving backward compatibility", () => {
+    // 1. Sequential await & non-RPC Promise.all pass cleanly
+    const cleanSource = `
+      // Promise.all([bridge.callServerTool({ name: "commented" })])
+      /* Promise.allSettled([host.callTool("block_comment", {})]) */
+      const docHint = "avoid Promise.all([host.callTool('str', {})])";
+      const tplHint = \`plain text Promise.allSettled([bridge.callServerTool({})]) \${1 + 2}\`;
+      const ratio = width / height;
+      const re = /Promise\\.all\\(\\[host\\.callTool\\(\\)\\]\\)/g;
+      const callQueued = (name: string, args: Record<string, unknown>) =>
+        enqueueRpc(() => bridge.callServerTool({ name, arguments: args }));
+      async function fetchDatasets(cid: string) {
+        const turns = await host.callTool("turns", { cid, limit: 24 });
+        const hotspots = await host.callTool("hotspots", { cid, top_k: 5 });
+        const [decodedA, decodedB] = await Promise.all([decodeFrame(turns), decodeFrame(hotspots)]);
+        const [qA, qB] = await Promise.all([callQueued("a", {}), callQueued("b", {})]);
+        return [decodedA, decodedB, qA, qB];
+      }
+    `;
+    const okRes = assertRpcSerialization(cleanSource, { fileName: "context-view.ts" });
+    assert.equal(okRes.ok, true);
+    assert.equal(okRes.violations.length, 0);
+
+    // 2. Direct Promise.allSettled([host.callTool(...), host.callTool(...)]) burst fails with exact line & combinator
+    const settledBurst = [
+      "async function fetchOverviewDatasets(cid: string) {",
+      "  const [tSettled, hSettled] = await Promise.allSettled([",
+      '    host.callTool("turns", { cid, limit: 24 }),',
+      '    host.callTool("hotspots", { cid, top_k: 5 }),',
+      "  ]);",
+      "  return [tSettled, hSettled];",
+      "}",
+    ].join("\n");
+    const settledRes = checkRpcSerialization(settledBurst, { fileName: "panel/context-view.ts" });
+    assert.equal(settledRes.ok, false);
+    assert.equal(settledRes.violations.length, 1);
+    assert.equal(settledRes.violations[0]?.line, 2);
+    assert.equal(settledRes.violations[0]?.combinator, "Promise.allSettled");
+    assert.equal(settledRes.violations[0]?.method, "callTool");
+    assert.match(settledRes.errors[0]!, /panel\/context-view\.ts:2.*Promise\.allSettled.*callTool/);
+    assert.throws(
+      () => assertRpcSerialization(settledBurst, { fileName: "panel/context-view.ts" }),
+      /RPC serialization gate failed/
+    );
+
+    // 3. Direct Promise.all<T>(items.map(...)) with optional chaining & callServerToolWithMetrics + template ${...}
+    const mapAndTplBurst = `
+      const a = await Promise.all<unknown[]>(
+        ids.map((id) => bridge?.callServerToolWithMetrics({ name: id, arguments: {} }))
+      );
+      const b = \`\${await Promise.all([bridge.callServerTool({ name: "x", arguments: {} })])}\`;
+    `;
+    const mapRes = checkRpcSerialization(mapAndTplBurst);
+    assert.equal(mapRes.ok, false);
+    assert.equal(mapRes.violations.length, 2);
+    assert.equal(mapRes.violations[0]?.combinator, "Promise.all");
+    assert.equal(mapRes.violations[0]?.method, "callServerToolWithMetrics");
+    assert.equal(mapRes.violations[1]?.method, "callServerTool");
+
+    // 4. Unawaited RPC Promise variables passed into Promise.allSettled (and shadowed inner non-RPC binding safe)
+    const aliasedBurst = `
+      function bad(cid: string) {
+        const p1 = host.callTool("turns", { cid });
+        const p2 = host.callTool("hotspots", { cid });
+        return Promise.allSettled([p1, p2]);
+      }
+      function safeShadow(cid: string) {
+        const p1 = host.callTool("turns", { cid });
+        {
+          const p1 = Promise.resolve(1);
+          void Promise.all([p1]);
+        }
+        return p1;
+      }
+    `;
+    const aliasRes = checkRpcSerialization(aliasedBurst);
+    assert.equal(aliasRes.ok, false);
+    assert.equal(aliasRes.violations.length, 1);
+    assert.equal(aliasRes.violations[0]?.combinator, "Promise.allSettled");
+    assert.equal(aliasRes.violations[0]?.method, "callTool");
+
+    // 5. Invalid inputs fail closed cleanly
+    assert.equal(checkRpcSerialization(null as unknown as string).ok, false);
+    assert.equal(checkRpcSerialization("const x = 1;", { methods: [] }).ok, false);
+    assert.equal(checkRpcSerialization("const x = 1;", { methods: ["bad-name!"] }).ok, false);
+
+    // 6. checkPanelInvariants remains 100% backward-compatible by default and enforces forbidParallelRpcBursts when opted in
+    const burstHtml = buildValidPanelHtml({
+      scriptBlock: `<script>Promise.all([app.callServerTool({name:"a"}),app.callServerTool({name:"b"})]);</script>`,
+    });
+    assert.equal(
+      checkPanelInvariants(burstHtml).ok,
+      true,
+      "default checkPanelInvariants must stay backward-compatible when forbidParallelRpcBursts is omitted"
+    );
+    const strictHtmlRes = checkPanelInvariants(burstHtml, { forbidParallelRpcBursts: true });
+    assert.equal(strictHtmlRes.ok, false);
+    assert.match(strictHtmlRes.errors[0]!, /Unserialized parallel RPC burst at inline <script>:1/);
   });
 });
 
