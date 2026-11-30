@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.0](https://github.com/eatingDream-antigravity-plugins/panel-kit/compare/v0.4.8...v0.5.0) (2026-11-30)
+
+
+### Features
+
+* add sync-kit --check drift gate and RPC serialization guard ([#32](https://github.com/eatingDream-antigravity-plugins/panel-kit/issues/32)) ([965289e](https://github.com/eatingDream-antigravity-plugins/panel-kit/commit/965289e5ff1afa9bfa0c38df4b3902fd47f810a1))
+
 ## [0.4.8](https://github.com/eatingDream-antigravity-plugins/panel-kit/compare/v0.4.7...v0.4.8) (2026-11-30)
 
 
