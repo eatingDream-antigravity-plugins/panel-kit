@@ -985,6 +985,245 @@ describe("agy-mcp-kit Panel Bridge (SEP-1865)", () => {
     assert.equal(app2.isConnected(), false);
     assert.equal(sent2.some((m) => m.method === "ui/notifications/initialized"), false);
   });
+
+  it("serializes host-context-changed callbacks across async onhostthemechanged without dropping un-superseded deltas or delivering stale merged contexts (panel-kit#22)", async () => {
+    const env = makeFakeEnv();
+    const parent: BridgeTargetWindow = {
+      postMessage(rawMsg: unknown) {
+        const msg = rawMsg as { method?: string; id?: number };
+        if (msg.method === "ui/initialize") {
+          setImmediate(() =>
+            env.win.emit("message", {
+              source: parent,
+              origin: "https://agy.host",
+              data: {
+                jsonrpc: "2.0",
+                id: msg.id,
+                result: {
+                  protocolVersion: LATEST_PROTOCOL_VERSION,
+                  hostCapabilities: { serverTools: {} },
+                  hostContext: { theme: "dark", locale: "en" },
+                },
+              },
+            })
+          );
+        }
+      },
+    };
+    env.win.parent = parent;
+    const app = App({ name: "ctx-order", version: "0.4.4" }, {}, { window: env.win, document: env.doc });
+    await app.connect();
+
+    const themeEvents: string[] = [];
+    const ctxEvents: Array<{
+      delta: Record<string, unknown>;
+      mergedTheme?: string;
+      mergedLocale?: string;
+      mergedWidth?: number;
+      mergedVars?: Record<string, unknown>;
+    }> = [];
+    let releaseFirstTheme!: () => void;
+    let blockFirstTheme = true;
+
+    app.onhostthemechanged = async (hostTheme) => {
+      themeEvents.push(hostTheme);
+      if (blockFirstTheme) {
+        blockFirstTheme = false;
+        await new Promise<void>((resolve) => {
+          releaseFirstTheme = resolve;
+        });
+      }
+    };
+    app.onhostcontextchanged = (delta, merged) => {
+      ctxEvents.push({
+        delta: delta as Record<string, unknown>,
+        mergedTheme: merged.theme,
+        mergedLocale: merged.locale as string | undefined,
+        mergedWidth: merged.containerDimensions?.width ?? undefined,
+        mergedVars: merged.styles?.variables ? { ...merged.styles.variables } : undefined,
+      });
+    };
+
+    // 1. Earlier notification has theme + locale + containerDimensions; newer notification only changes theme.
+    // Even though theme is overwritten by notification #2, locale and containerDimensions MUST NOT be dropped,
+    // and callbacks MUST execute in causal order without pairing #1 with a stale context after #2.
+    env.win.emit("message", {
+      source: parent,
+      origin: "https://agy.host",
+      data: {
+        jsonrpc: "2.0",
+        method: "ui/notifications/host-context-changed",
+        params: { theme: "light", locale: "zh", containerDimensions: { width: 500 } },
+      },
+    });
+    await new Promise((r) => setImmediate(r));
+    assert.deepEqual(themeEvents, ["light"]);
+    assert.equal(ctxEvents.length, 0);
+
+    env.win.emit("message", {
+      source: parent,
+      origin: "https://agy.host",
+      data: {
+        jsonrpc: "2.0",
+        method: "ui/notifications/host-context-changed",
+        params: { theme: "dark" },
+      },
+    });
+    await new Promise((r) => setImmediate(r));
+    // #2 must NOT overtake #1 while #1's onhostthemechanged is in flight.
+    assert.deepEqual(themeEvents, ["light"]);
+    assert.equal(ctxEvents.length, 0);
+    assert.equal(app.getResolvedHostTheme(), "dark");
+
+    releaseFirstTheme();
+    await new Promise((r) => setImmediate(r));
+    assert.deepEqual(themeEvents, ["light", "dark"]);
+    assert.deepEqual(ctxEvents, [
+      {
+        delta: { theme: "light", locale: "zh", containerDimensions: { width: 500 } },
+        mergedTheme: "light",
+        mergedLocale: "zh",
+        mergedWidth: 500,
+        mergedVars: undefined,
+      },
+      {
+        delta: { theme: "dark" },
+        mergedTheme: "dark",
+        mergedLocale: "zh",
+        mergedWidth: 500,
+        mergedVars: undefined,
+      },
+    ]);
+
+    // 2. Async theme notification followed by non-theme containerDimensions must deliver #1 first (without width), then #2 last (with width).
+    ctxEvents.length = 0;
+    themeEvents.length = 0;
+    let releaseColorSchemeTheme!: () => void;
+    app.onhostthemechanged = async (hostTheme) => {
+      themeEvents.push(hostTheme);
+      await new Promise<void>((resolve) => {
+        releaseColorSchemeTheme = resolve;
+      });
+    };
+    env.win.emit("message", {
+      source: parent,
+      origin: "https://agy.host",
+      data: {
+        jsonrpc: "2.0",
+        method: "ui/notifications/host-context-changed",
+        params: { colorScheme: "light" },
+      },
+    });
+    await new Promise((r) => setImmediate(r));
+    env.win.emit("message", {
+      source: parent,
+      origin: "https://agy.host",
+      data: {
+        jsonrpc: "2.0",
+        method: "ui/notifications/host-context-changed",
+        params: { containerDimensions: { width: 420 } },
+      },
+    });
+    await new Promise((r) => setImmediate(r));
+    assert.equal(ctxEvents.length, 0);
+
+    releaseColorSchemeTheme();
+    await new Promise((r) => setImmediate(r));
+    assert.deepEqual(themeEvents, ["light"]);
+    assert.deepEqual(ctxEvents, [
+      {
+        delta: { colorScheme: "light" },
+        mergedTheme: "dark",
+        mergedLocale: "zh",
+        mergedWidth: 500,
+        mergedVars: undefined,
+      },
+      {
+        delta: { containerDimensions: { width: 420 } },
+        mergedTheme: "dark",
+        mergedLocale: "zh",
+        mergedWidth: 420,
+        mergedVars: undefined,
+      },
+    ]);
+
+    // 3. Partial styles.variables delta is NOT superseded by disjoint styles.variables, and close() aborts queued notifications.
+    ctxEvents.length = 0;
+    themeEvents.length = 0;
+    let releaseVarsTheme!: () => void;
+    let varsBlock = true;
+    app.onhostthemechanged = async (hostTheme) => {
+      themeEvents.push(hostTheme);
+      if (varsBlock) {
+        varsBlock = false;
+        await new Promise<void>((resolve) => {
+          releaseVarsTheme = resolve;
+        });
+      }
+    };
+    env.win.emit("message", {
+      source: parent,
+      origin: "https://agy.host",
+      data: {
+        jsonrpc: "2.0",
+        method: "ui/notifications/host-context-changed",
+        params: { theme: "dark", styles: { variables: { "--a": "1" } } },
+      },
+    });
+    await new Promise((r) => setImmediate(r));
+    env.win.emit("message", {
+      source: parent,
+      origin: "https://agy.host",
+      data: {
+        jsonrpc: "2.0",
+        method: "ui/notifications/host-context-changed",
+        params: { theme: "light", styles: { variables: { "--b": "2" } } },
+      },
+    });
+    await new Promise((r) => setImmediate(r));
+    releaseVarsTheme();
+    await new Promise((r) => setImmediate(r));
+    assert.deepEqual(themeEvents, ["dark", "light"]);
+    assert.equal(ctxEvents.length, 2);
+    assert.deepEqual(ctxEvents[0]?.mergedVars, { "--a": "1" });
+    assert.deepEqual(ctxEvents[1]?.mergedVars, { "--a": "1", "--b": "2" });
+
+    // Close aborts queued notifications cleanly
+    ctxEvents.length = 0;
+    themeEvents.length = 0;
+    let releaseCloseTheme!: () => void;
+    app.onhostthemechanged = async (hostTheme) => {
+      themeEvents.push(hostTheme);
+      await new Promise<void>((resolve) => {
+        releaseCloseTheme = resolve;
+      });
+    };
+    env.win.emit("message", {
+      source: parent,
+      origin: "https://agy.host",
+      data: {
+        jsonrpc: "2.0",
+        method: "ui/notifications/host-context-changed",
+        params: { theme: "dark" },
+      },
+    });
+    await new Promise((r) => setImmediate(r));
+    env.win.emit("message", {
+      source: parent,
+      origin: "https://agy.host",
+      data: {
+        jsonrpc: "2.0",
+        method: "ui/notifications/host-context-changed",
+        params: { theme: "light", locale: "fr" },
+      },
+    });
+    await new Promise((r) => setImmediate(r));
+    app.close();
+    releaseCloseTheme();
+    await new Promise((r) => setImmediate(r));
+    assert.deepEqual(themeEvents, ["dark"]);
+    assert.equal(ctxEvents.length, 0);
+  });
 });
 
 describe("agy-mcp-kit Panel QA Gate (guard.ts) & tokens.css", () => {
