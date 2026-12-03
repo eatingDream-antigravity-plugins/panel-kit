@@ -9,7 +9,7 @@
 //! - Optional bounded cold wait on initial boot prevents thundering herds while never
 //!   hanging indefinitely.
 
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -23,9 +23,7 @@ pub struct SwrConfig {
     pub cold_wait_timeout: Duration,
     /// Minimum cooldown after a failed background refresh before retrying automatically.
     pub error_backoff: Duration,
-    /// Optional hard upper bound on staleness. When set and a cached entry's age exceeds
-    /// `max_stale_ttl`, reads will not serve the expired value immediately and instead fall
-    /// through to the bounded wait path for a fresh refresh.
+    /// Optional hard upper bound on staleness.
     pub max_stale_ttl: Option<Duration>,
     /// Name assigned to spawned background refresh threads.
     pub thread_name: String,
@@ -73,6 +71,23 @@ struct SwrState<T> {
     last_error_at: Option<Instant>,
 }
 
+impl<T> SwrState<T> {
+    fn install(&mut self, value: Arc<T>) -> Option<Arc<T>> {
+        self.rev = self.rev.saturating_add(1);
+        let old = self.value.replace(value);
+        self.updated_at = Some(Instant::now());
+        self.forced_stale = false;
+        self.last_error = None;
+        self.last_error_at = None;
+        old
+    }
+
+    fn record_error(&mut self, msg: String) {
+        self.last_error = Some(msg);
+        self.last_error_at = Some(Instant::now());
+    }
+}
+
 struct SwrInner<T> {
     config: SwrConfig,
     loader: Arc<dyn Fn() -> Result<T, String> + Send + Sync>,
@@ -80,9 +95,13 @@ struct SwrInner<T> {
     cvar: Condvar,
 }
 
+impl<T> SwrInner<T> {
+    fn lock_state(&self) -> MutexGuard<'_, SwrState<T>> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
 /// Ensures `in_flight` is cleared and waiting threads are woken even if the loader panics.
-/// Fences panic error writes against `refresh_gen` so a stale panicking loader never clobbers
-/// newer state installed by `set_value` or `invalidate`.
 struct InFlightGuard<T> {
     inner: Arc<SwrInner<T>>,
     refresh_gen: u64,
@@ -92,10 +111,9 @@ struct InFlightGuard<T> {
 impl<T> Drop for InFlightGuard<T> {
     fn drop(&mut self) {
         if !self.completed {
-            let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+            let mut st = self.inner.lock_state();
             if st.generation == self.refresh_gen {
-                st.last_error = Some("background refresh panicked".to_string());
-                st.last_error_at = Some(Instant::now());
+                st.record_error("background refresh panicked".to_string());
             }
             st.in_flight = false;
             st.in_flight_gen = None;
@@ -145,45 +163,31 @@ impl<T: Send + Sync + 'static> SwrCache<T> {
 
     /// Triggers an asynchronous single-flight prewarm if no refresh is already in-flight.
     pub fn prewarm(&self) {
-        let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut st = self.inner.lock_state();
         let _ = self.spawn_refresh_locked(&mut st);
     }
 
     /// Triggers an asynchronous single-flight refresh even if the cached value is still fresh.
-    ///
-    /// Returns `true` if a new background refresh was started, `false` if one was already in-flight.
     pub fn force_refresh_async(&self) -> bool {
-        let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut st = self.inner.lock_state();
         self.spawn_refresh_locked(&mut st)
     }
 
-    /// Marks the currently cached value stale without dropping it so subsequent warm reads
-    /// still return immediately while kicking off a background revalidation.
-    ///
-    /// Advances the internal state generation so any older in-flight refresh cannot clear
-    /// this invalidation or overwrite newer state when it finishes.
+    /// Marks the currently cached value stale without dropping it and bumps state generation.
     pub fn invalidate(&self) {
-        let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut st = self.inner.lock_state();
         st.generation = st.generation.wrapping_add(1);
         st.forced_stale = true;
     }
 
-    /// Directly installs a freshly computed value (for example, after a mutating command),
-    /// increments the monotonic `rev` counter, marks it fresh, and returns the new `rev`.
-    ///
-    /// Advances the internal state generation so any older in-flight refresh cannot overwrite
-    /// this value, and drops any replaced `Arc<T>` outside the mutex lock.
+    /// Directly installs a freshly computed value, bumps `rev` and generation, and drops
+    /// any replaced `Arc<T>` outside the mutex lock.
     pub fn set_value(&self, value: T) -> u64 {
         let new_arc = Arc::new(value);
         let (rev, old_val) = {
-            let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+            let mut st = self.inner.lock_state();
             st.generation = st.generation.wrapping_add(1);
-            st.rev = st.rev.saturating_add(1);
-            let old = st.value.replace(new_arc);
-            st.updated_at = Some(Instant::now());
-            st.forced_stale = false;
-            st.last_error = None;
-            st.last_error_at = None;
+            let old = st.install(new_arc);
             let rev = st.rev;
             self.inner.cvar.notify_all();
             (rev, old)
@@ -194,26 +198,21 @@ impl<T: Send + Sync + 'static> SwrCache<T> {
 
     /// Returns the current monotonic revision (`0` if no value has been loaded yet).
     pub fn current_rev(&self) -> u64 {
-        let st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
-        st.rev
+        self.inner.lock_state().rev
     }
 
-    /// Returns `true` when `since_rev > 0` and the cached revision has not changed
-    /// (and the cached entry has not exceeded `max_stale_ttl`).
-    ///
-    /// Useful for 0-byte unchanged polling responses (`{ "unchanged": true, "rev": rev }`).
+    /// Returns `true` when `since_rev > 0`, `rev` matches, and the entry is within `max_stale_ttl`.
     pub fn is_unchanged(&self, since_rev: u64) -> bool {
         if since_rev == 0 {
             return false;
         }
-        let st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+        let st = self.inner.lock_state();
         st.rev == since_rev && self.has_servable_value_locked(&st)
     }
 
-    /// Checks whether `since_rev` still matches the cached revision AND kicks off a
-    /// non-blocking background refresh if the entry is stale.
+    /// Checks whether `since_rev` matches and triggers background revalidation if stale.
     pub fn is_unchanged_and_revalidate(&self, since_rev: u64) -> bool {
-        let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut st = self.inner.lock_state();
         let unchanged = since_rev > 0 && st.rev == since_rev && self.has_servable_value_locked(&st);
         if self.is_stale_locked(&st) && !self.in_error_backoff_locked(&st) {
             let _ = self.spawn_refresh_locked(&mut st);
@@ -223,23 +222,19 @@ impl<T: Send + Sync + 'static> SwrCache<T> {
 
     /// Returns `true` if a background refresh thread is currently executing.
     pub fn in_flight(&self) -> bool {
-        let st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
-        st.in_flight
+        self.inner.lock_state().in_flight
     }
 
     /// Returns the most recent background refresh error, if the last refresh failed.
     pub fn last_error(&self) -> Option<String> {
-        let st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
-        st.last_error.clone()
+        self.inner.lock_state().last_error.clone()
     }
 
     /// Returns the cached snapshot immediately on warm hits (triggering at most one background
-    /// refresh if stale), or performs a bounded single-flight wait on cold boot or when a
-    /// cached entry exceeds `max_stale_ttl`.
+    /// refresh if stale), or performs a bounded single-flight wait on cold boot / `max_stale_ttl`.
     pub fn get_or_trigger_refresh(&self) -> Result<SwrSnapshot<T>, String> {
-        let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut st = self.inner.lock_state();
 
-        // Warm path: NEVER block on I/O (unless the entry has exceeded `max_stale_ttl`).
         if self.has_servable_value_locked(&st) {
             if let Some(ref val) = st.value {
                 let stale = self.is_stale_locked(&st);
@@ -255,7 +250,6 @@ impl<T: Send + Sync + 'static> SwrCache<T> {
             }
         }
 
-        // Cold / expired path: respect error_backoff before spawning a new loader thread.
         if !st.in_flight && self.in_error_backoff_locked(&st) {
             return Err(st
                 .last_error
@@ -264,8 +258,6 @@ impl<T: Send + Sync + 'static> SwrCache<T> {
         }
 
         let start_rev = st.rev;
-
-        // Cold / expired path: start (or coalesce onto) the single in-flight refresh.
         let _ = self.spawn_refresh_locked(&mut st);
         let mut active_gen = st.in_flight_gen;
 
@@ -283,25 +275,22 @@ impl<T: Send + Sync + 'static> SwrCache<T> {
                 break;
             }
             if !st.in_flight {
-                // If an older in-flight refresh was fenced out by `invalidate()`, re-spawn a
-                // fresh generation refresh instead of returning a spurious timeout error.
-                if active_gen != Some(st.generation) && !self.in_error_backoff_locked(&st) {
-                    if self.spawn_refresh_locked(&mut st) {
-                        active_gen = st.in_flight_gen;
-                    } else {
-                        break;
-                    }
+                if active_gen != Some(st.generation)
+                    && !self.in_error_backoff_locked(&st)
+                    && self.spawn_refresh_locked(&mut st)
+                {
+                    active_gen = st.in_flight_gen;
                 } else {
                     break;
                 }
             }
             if let Some(dl) = deadline {
-                let Some(remaining) = dl.checked_duration_since(Instant::now()) else {
+                let Some(remaining) = dl
+                    .checked_duration_since(Instant::now())
+                    .filter(|d| !d.is_zero())
+                else {
                     break;
                 };
-                if remaining.is_zero() {
-                    break;
-                }
                 let (guard, wait_res) = self
                     .inner
                     .cvar
@@ -325,21 +314,17 @@ impl<T: Send + Sync + 'static> SwrCache<T> {
                 });
             }
         }
-        if let Some(ref err) = st.last_error {
-            Err(err.clone())
-        } else {
-            Err("cache cold wait timed out while refresh in flight".to_string())
-        }
+        Err(st
+            .last_error
+            .clone()
+            .unwrap_or_else(|| "cache cold wait timed out while refresh in flight".to_string()))
     }
 
     fn is_expired_locked(&self, st: &SwrState<T>) -> bool {
-        let Some(max_stale) = self.inner.config.max_stale_ttl else {
-            return false;
-        };
-        match st.updated_at {
-            Some(at) => at.elapsed() >= max_stale,
-            None => true,
-        }
+        self.inner
+            .config
+            .max_stale_ttl
+            .is_some_and(|max_stale| st.updated_at.map_or(true, |at| at.elapsed() >= max_stale))
     }
 
     fn has_servable_value_locked(&self, st: &SwrState<T>) -> bool {
@@ -347,23 +332,17 @@ impl<T: Send + Sync + 'static> SwrCache<T> {
     }
 
     fn is_stale_locked(&self, st: &SwrState<T>) -> bool {
-        if st.forced_stale {
-            return true;
-        }
-        match st.updated_at {
-            Some(at) => at.elapsed() >= self.inner.config.fresh_ttl,
-            None => true,
-        }
+        st.forced_stale
+            || st
+                .updated_at
+                .map_or(true, |at| at.elapsed() >= self.inner.config.fresh_ttl)
     }
 
     fn in_error_backoff_locked(&self, st: &SwrState<T>) -> bool {
-        if self.inner.config.error_backoff.is_zero() {
-            return false;
-        }
-        match st.last_error_at {
-            Some(at) => at.elapsed() < self.inner.config.error_backoff,
-            None => false,
-        }
+        !self.inner.config.error_backoff.is_zero()
+            && st
+                .last_error_at
+                .is_some_and(|at| at.elapsed() < self.inner.config.error_backoff)
     }
 
     fn spawn_refresh_locked(&self, st: &mut SwrState<T>) -> bool {
@@ -384,22 +363,12 @@ impl<T: Send + Sync + 'static> SwrCache<T> {
             };
             let res = (inner.loader)();
             let old_val = {
-                let mut st = inner.state.lock().unwrap_or_else(|e| e.into_inner());
+                let mut st = inner.lock_state();
                 let mut replaced = None;
                 if st.generation == refresh_gen {
                     match res {
-                        Ok(val) => {
-                            st.rev = st.rev.saturating_add(1);
-                            replaced = st.value.replace(Arc::new(val));
-                            st.updated_at = Some(Instant::now());
-                            st.forced_stale = false;
-                            st.last_error = None;
-                            st.last_error_at = None;
-                        }
-                        Err(err) => {
-                            st.last_error = Some(err);
-                            st.last_error_at = Some(Instant::now());
-                        }
+                        Ok(val) => replaced = st.install(Arc::new(val)),
+                        Err(err) => st.record_error(err),
                     }
                 }
                 st.in_flight = false;
@@ -408,15 +377,13 @@ impl<T: Send + Sync + 'static> SwrCache<T> {
                 inner.cvar.notify_all();
                 replaced
             };
-            // Drop any previous Arc<T> strictly outside the state mutex.
             drop(old_val);
         });
 
         if let Err(err) = spawn_res {
             st.in_flight = false;
             st.in_flight_gen = None;
-            st.last_error = Some(format!("failed to spawn refresh thread: {err}"));
-            st.last_error_at = Some(Instant::now());
+            st.record_error(format!("failed to spawn refresh thread: {err}"));
             self.inner.cvar.notify_all();
             return false;
         }
@@ -491,7 +458,6 @@ mod tests {
             Arc::new(move || {
                 let n = calls_clone.fetch_add(1, Ordering::SeqCst) + 1;
                 if n > 1 {
-                    // Simulate slow CLI/hardware I/O (150ms)
                     thread::sleep(Duration::from_millis(150));
                 }
                 Ok(n)
@@ -506,11 +472,8 @@ mod tests {
         assert!(!cache.is_unchanged(0));
         assert!(!cache.is_unchanged(2));
 
-        // Wait for TTL expiry
         thread::sleep(Duration::from_millis(95));
 
-        // Trigger multiple stale reads concurrently: MUST return immediately (< 15ms even under CI load)
-        // and launch AT MOST 1 background refresh thread!
         let t0 = Instant::now();
         for _ in 0..10 {
             let snap = cache.get_or_trigger_refresh().unwrap();
@@ -525,7 +488,6 @@ mod tests {
         );
         assert!(cache.in_flight());
 
-        // Wait promptly for the single-flight background refresh to complete
         let wait_start = Instant::now();
         while cache.in_flight() && wait_start.elapsed() < Duration::from_secs(2) {
             thread::sleep(Duration::from_millis(5));
@@ -576,13 +538,11 @@ mod tests {
         assert_eq!(*snap.value, "seeded");
         assert!(snap.stale);
 
-        // Wait for failed background refresh
         let start = Instant::now();
         while cache.in_flight() && start.elapsed() < Duration::from_secs(1) {
             thread::sleep(Duration::from_millis(5));
         }
         assert_eq!(cache.last_error().as_deref(), Some("device offline"));
-        // Stale value still served safely
         let snap2 = cache.get_or_trigger_refresh().unwrap();
         assert_eq!(*snap2.value, "seeded");
         assert_eq!(snap2.rev, 1);
@@ -609,7 +569,6 @@ mod tests {
         assert!(t0.elapsed() < Duration::from_millis(50));
         assert!(err.contains("warming"));
 
-        // Once prewarm completes, warm read succeeds
         thread::sleep(Duration::from_millis(160));
         let snap = cache.get_or_trigger_refresh().unwrap();
         assert_eq!(*snap.value, 42);
@@ -640,18 +599,15 @@ mod tests {
         assert!(cache.force_refresh_async());
         started.wait();
 
-        // While loader is in flight, install a newer value directly.
         let rev = cache.set_value("newer-mutation".to_string());
         assert_eq!(rev, 1);
 
-        // Let the older in-flight loader finish.
         release.wait();
         let wait_start = Instant::now();
         while cache.in_flight() && wait_start.elapsed() < Duration::from_secs(1) {
             thread::sleep(Duration::from_millis(5));
         }
 
-        // The newer value and revision MUST remain intact.
         let snap = cache.get_or_trigger_refresh().unwrap();
         assert_eq!(*snap.value, "newer-mutation");
         assert_eq!(snap.rev, 1);
@@ -681,14 +637,12 @@ mod tests {
             failing_cache.get_or_trigger_refresh().unwrap_err(),
             "transient failure"
         );
-        // Second cold read inside error_backoff must NOT re-invoke loader.
         assert_eq!(
             failing_cache.get_or_trigger_refresh().unwrap_err(),
             "transient failure"
         );
         assert_eq!(calls.load(Ordering::SeqCst), 1);
 
-        // Verify Drop runs outside mutex by re-entering the cache during Drop.
         struct ReentrantDrop {
             on_drop: Box<dyn Fn() + Send + Sync>,
         }
@@ -706,7 +660,6 @@ mod tests {
 
         cache.set_value(ReentrantDrop {
             on_drop: Box::new(move || {
-                // Would deadlock if Drop ran while holding inner.state mutex.
                 assert_eq!(cache_for_drop.current_rev(), 2);
                 dropped_flag.store(true, Ordering::SeqCst);
             }),
@@ -719,7 +672,6 @@ mod tests {
 
     #[test]
     fn cold_wait_respawns_after_invalidate_fences_panics_handles_duration_max_and_max_stale_ttl() {
-        // 1. Invalidate during cold refresh re-spawns a fresh generation instead of timing out
         let started = Arc::new(Barrier::new(2));
         let release = Arc::new(Barrier::new(2));
         let calls = Arc::new(AtomicUsize::new(0));
@@ -760,7 +712,6 @@ mod tests {
         assert_eq!(*snap.value, "fresh-gen-1");
         assert_eq!(calls.load(Ordering::SeqCst), 2);
 
-        // 2. Stale panicking loader does NOT clobber newer set_value / last_error
         let p_started = Arc::new(Barrier::new(2));
         let p_release = Arc::new(Barrier::new(2));
         let ps = Arc::clone(&p_started);
@@ -793,7 +744,6 @@ mod tests {
             "clean-state"
         );
 
-        // 3. Duration::MAX cold_wait_timeout never panics on Instant overflow
         let max_cache = SwrCache::new(
             SwrConfig {
                 fresh_ttl: Duration::from_secs(5),
@@ -806,7 +756,6 @@ mod tests {
         );
         assert_eq!(*max_cache.get_or_trigger_refresh().unwrap().value, 99);
 
-        // 4. max_stale_ttl forces bounded revalidation when exceeded
         let seq = Arc::new(AtomicUsize::new(0));
         let seq_clone = Arc::clone(&seq);
         let bounded = SwrCache::new(

@@ -1,7 +1,8 @@
 //! Canonical MCP protocol negotiation, strict SEP-1865 Apps UI extension checks,
-//! shared tool visibility enforcement, and JSON-RPC 2.0 single/batch dispatch.
+//! shared tool visibility enforcement, bounded stdio framing, and JSON-RPC 2.0 dispatch.
 
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
+use std::io::{self, BufRead, Write};
 
 /// Supported MCP protocol versions in descending preference order.
 pub const SUPPORTED_PROTOCOL_VERSIONS: &[&str] =
@@ -27,6 +28,131 @@ pub const INVALID_PARAMS: i64 = -32602;
 /// JSON-RPC 2.0 Internal Error code.
 pub const INTERNAL_ERROR: i64 = -32603;
 
+/// Result of reading a single newline-delimited frame with a caller-enforced byte cap.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BoundedFrame {
+    /// A complete UTF-8 line (without trailing `\n` or `\r\n`) within `max_bytes`.
+    Line(String),
+    /// A line exceeded `max_bytes`; excess bytes up to the terminating newline were drained.
+    TooLarge,
+    /// Clean EOF with zero unread bytes.
+    Eof,
+}
+
+/// Reads one newline-delimited UTF-8 frame up to `max_bytes`, draining oversized frames
+/// up to `\n` without allocating beyond `max_bytes`.
+///
+/// Consumers choose their own frame cap (e.g. `1 MiB`, `4 MiB`, `16 MiB`) while sharing
+/// consistent `EINTR`, CRLF-boundary, and UTF-8 handling.
+pub fn read_bounded_frame<R: BufRead>(
+    reader: &mut R,
+    max_bytes: usize,
+    scratch: &mut Vec<u8>,
+) -> io::Result<BoundedFrame> {
+    scratch.clear();
+    loop {
+        let buf = match reader.fill_buf() {
+            Ok(b) => b,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        if buf.is_empty() {
+            if scratch.is_empty() {
+                return Ok(BoundedFrame::Eof);
+            }
+            if scratch.last() == Some(&b'\r') {
+                scratch.pop();
+            }
+            break;
+        }
+        if let Some(nl_pos) = buf.iter().position(|&b| b == b'\n') {
+            let line_end = if nl_pos > 0 && buf[nl_pos - 1] == b'\r' {
+                nl_pos - 1
+            } else {
+                nl_pos
+            };
+            let trailing_cr = nl_pos == 0 && scratch.last() == Some(&b'\r');
+            let effective_len = scratch
+                .len()
+                .saturating_sub(usize::from(trailing_cr))
+                .saturating_add(line_end);
+            if effective_len > max_bytes {
+                reader.consume(nl_pos + 1);
+                scratch.clear();
+                return Ok(BoundedFrame::TooLarge);
+            }
+            if trailing_cr {
+                scratch.pop();
+            }
+            scratch.extend_from_slice(&buf[..line_end]);
+            reader.consume(nl_pos + 1);
+            break;
+        }
+
+        if scratch.len() > max_bytes {
+            // Only a trailing `\r` at `max_bytes + 1` can survive to here; since `buf` is
+            // non-empty and contains no `\n`, the frame is strictly larger than `max_bytes`.
+            drain_to_newline(reader)?;
+            scratch.clear();
+            return Ok(BoundedFrame::TooLarge);
+        }
+
+        let remaining_allow = max_bytes.saturating_add(1).saturating_sub(scratch.len());
+        let take = buf.len().min(remaining_allow);
+        scratch.extend_from_slice(&buf[..take]);
+        reader.consume(take);
+        if scratch.len() > max_bytes {
+            if scratch.len() == max_bytes.saturating_add(1) && scratch.last() == Some(&b'\r') {
+                // Defer TooLarge until the next chunk reveals whether `\n` immediately follows.
+                continue;
+            }
+            drain_to_newline(reader)?;
+            scratch.clear();
+            return Ok(BoundedFrame::TooLarge);
+        }
+    }
+
+    let raw = std::mem::take(scratch);
+    match String::from_utf8(raw) {
+        Ok(line) => Ok(BoundedFrame::Line(line)),
+        Err(err) => {
+            *scratch = err.into_bytes();
+            scratch.clear();
+            Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "invalid UTF-8 in JSON-RPC frame",
+            ))
+        }
+    }
+}
+
+fn drain_to_newline<R: BufRead>(reader: &mut R) -> io::Result<()> {
+    loop {
+        let buf = match reader.fill_buf() {
+            Ok(s) => s,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        if buf.is_empty() {
+            return Ok(());
+        }
+        if let Some(pos) = buf.iter().position(|&c| c == b'\n') {
+            reader.consume(pos + 1);
+            return Ok(());
+        }
+        let n = buf.len();
+        reader.consume(n);
+    }
+}
+
+/// Serializes a JSON-RPC message directly as one newline-delimited frame and flushes `writer`.
+pub fn write_jsonrpc_frame<W: Write>(writer: &mut W, msg: &Value) -> io::Result<()> {
+    serde_json::to_writer(&mut *writer, msg)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    writer.write_all(b"\n")?;
+    writer.flush()
+}
+
 /// Negotiated per-connection MCP session state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct McpSession {
@@ -48,8 +174,7 @@ impl Default for McpSession {
 impl McpSession {
     /// Negotiates protocol version and SEP-1865 MCP Apps capability from `initialize` params.
     ///
-    /// If the session is already initialized, this returns the frozen negotiated state without
-    /// mutating `protocol_version` or `apps_capable`.
+    /// If the session is already initialized, returns the frozen negotiated state without mutation.
     pub fn negotiate(&mut self, init_params: &Value) -> (&'static str, bool) {
         if self.initialized {
             return (self.protocol_version, self.apps_capable);
@@ -64,8 +189,7 @@ impl McpSession {
     /// Strict MCP `initialize` validation and negotiation.
     ///
     /// Rejects duplicate `initialize` calls (`self.initialized == true`), non-object params,
-    /// or missing/invalid `protocolVersion` (`String`), `capabilities` (`Object`), or
-    /// `clientInfo.name` (`String`) without mutating session state.
+    /// or missing/invalid `protocolVersion`, `capabilities`, or `clientInfo.name` without mutation.
     pub fn try_negotiate(
         &mut self,
         init_params: &Value,
@@ -131,63 +255,55 @@ pub enum ToolVisibility {
 }
 
 impl ToolVisibility {
-    /// Returns `true` if a tool with this visibility may be exposed in a session's tool catalog
-    /// (`tools/list`) given whether the session negotiated SEP-1865 `apps_capable`.
+    /// Returns `true` if a tool with this visibility may be exposed in `tools/list`.
     pub fn is_allowed(self, apps_capable: bool) -> bool {
         match self {
-            ToolVisibility::ModelAndApp | ToolVisibility::ModelOnly => true,
-            ToolVisibility::AppOnly => apps_capable,
-            ToolVisibility::Hidden => false,
+            Self::ModelAndApp | Self::ModelOnly => true,
+            Self::AppOnly => apps_capable,
+            Self::Hidden => false,
         }
     }
 
     /// Caller-aware authorization check distinguishing model calls from embedded MCP App calls.
     pub fn is_callable_by(self, caller: ToolCaller, apps_capable: bool) -> bool {
         match (self, caller) {
-            (ToolVisibility::ModelAndApp, ToolCaller::Model) => true,
-            (ToolVisibility::ModelAndApp, ToolCaller::App) => apps_capable,
-            (ToolVisibility::ModelOnly, ToolCaller::Model) => true,
-            (ToolVisibility::ModelOnly, ToolCaller::App) => false,
-            (ToolVisibility::AppOnly, ToolCaller::Model) => false,
-            (ToolVisibility::AppOnly, ToolCaller::App) => apps_capable,
-            (ToolVisibility::Hidden, _) => false,
+            (Self::ModelAndApp | Self::ModelOnly, ToolCaller::Model) => true,
+            (Self::ModelAndApp | Self::AppOnly, ToolCaller::App) => apps_capable,
+            _ => false,
         }
     }
 
     /// Infers tool visibility from a serialized MCP tool definition's `_meta.ui.visibility`.
-    ///
-    /// - Absent `_meta.ui.visibility` -> [`ToolVisibility::ModelAndApp`]
-    /// - `["app"]` (has `"app"`, not `"model"`) -> [`ToolVisibility::AppOnly`]
-    /// - `["model"]` (has `"model"`, not `"app"`) -> [`ToolVisibility::ModelOnly`]
-    /// - `["model", "app"]` -> [`ToolVisibility::ModelAndApp`]
-    /// - Present non-array or array containing neither `"model"` nor `"app"` ->
-    ///   [`ToolVisibility::Hidden`] (fails closed)
     pub fn from_tool_json(tool: &Value) -> Self {
         let vis = tool
             .get("_meta")
             .and_then(|m| m.get("ui"))
             .and_then(|u| u.get("visibility"));
         match vis {
-            None => ToolVisibility::ModelAndApp,
+            None => Self::ModelAndApp,
             Some(Value::Array(arr)) => {
-                let has_app = arr.iter().any(|v| v.as_str() == Some("app"));
-                let has_model = arr.iter().any(|v| v.as_str() == Some("model"));
+                let mut has_app = false;
+                let mut has_model = false;
+                for v in arr {
+                    match v.as_str() {
+                        Some("app") => has_app = true,
+                        Some("model") => has_model = true,
+                        _ => {}
+                    }
+                }
                 match (has_model, has_app) {
-                    (true, true) => ToolVisibility::ModelAndApp,
-                    (false, true) => ToolVisibility::AppOnly,
-                    (true, false) => ToolVisibility::ModelOnly,
-                    (false, false) => ToolVisibility::Hidden,
+                    (true, true) => Self::ModelAndApp,
+                    (false, true) => Self::AppOnly,
+                    (true, false) => Self::ModelOnly,
+                    (false, false) => Self::Hidden,
                 }
             }
-            Some(_) => ToolVisibility::Hidden,
+            Some(_) => Self::Hidden,
         }
     }
 }
 
 /// Negotiates an MCP protocol version against [`SUPPORTED_PROTOCOL_VERSIONS`].
-///
-/// If the client requests a supported version, that exact version is returned;
-/// otherwise falls back to [`LATEST_PROTOCOL_VERSION`].
 pub fn negotiate_protocol_version(requested: Option<&str>) -> &'static str {
     if let Some(req) = requested {
         for &supported in SUPPORTED_PROTOCOL_VERSIONS {
@@ -199,11 +315,7 @@ pub fn negotiate_protocol_version(requested: Option<&str>) -> &'static str {
     LATEST_PROTOCOL_VERSION
 }
 
-/// Strict SEP-1865 negotiation check.
-///
-/// Returns `true` ONLY when `params.capabilities.extensions["io.modelcontextprotocol/ui"]`
-/// is a JSON object whose `"mimeTypes"` property is a JSON array explicitly containing
-/// `"text/html;profile=mcp-app"`.
+/// Strict SEP-1865 negotiation check requiring `mimeTypes` array containing [`APP_MIME`].
 pub fn client_supports_mcp_apps(init_params: &Value) -> bool {
     init_params
         .get("capabilities")
@@ -216,10 +328,6 @@ pub fn client_supports_mcp_apps(init_params: &Value) -> bool {
 }
 
 /// Builds a standards-compliant MCP `initialize` result payload.
-///
-/// Merges `extra_capabilities` cleanly (preserving sibling entries under `extensions`)
-/// and guarantees `capabilities.extensions["io.modelcontextprotocol/ui"]` is advertised
-/// if and only if `apps_capable` is `true`.
 pub fn build_initialize_result(
     server_name: &str,
     server_version: &str,
@@ -227,56 +335,34 @@ pub fn build_initialize_result(
     apps_capable: bool,
     extra_capabilities: Option<Value>,
 ) -> Value {
-    let mut capabilities = json!({
-        "tools": {},
-        "resources": {}
-    });
+    let mut cap_obj = Map::new();
+    cap_obj.insert("tools".into(), json!({}));
+    cap_obj.insert("resources".into(), json!({}));
+
+    let mut ext_obj = Map::new();
     if let Some(Value::Object(extra)) = extra_capabilities {
-        if let Some(cap_obj) = capabilities.as_object_mut() {
-            for (k, v) in extra {
-                if k == "extensions" {
-                    if let Value::Object(ext_map) = v {
-                        let entry = cap_obj
-                            .entry("extensions".to_string())
-                            .or_insert_with(|| json!({}));
-                        if let Some(existing_ext) = entry.as_object_mut() {
-                            for (ek, ev) in ext_map {
-                                existing_ext.insert(ek, ev);
-                            }
-                        }
-                    }
-                } else {
-                    cap_obj.insert(k, v);
+        for (k, v) in extra {
+            if k == "extensions" {
+                if let Value::Object(ext_map) = v {
+                    ext_obj.extend(ext_map);
                 }
+            } else {
+                cap_obj.insert(k, v);
             }
         }
     }
-    if let Some(cap_obj) = capabilities.as_object_mut() {
-        if apps_capable {
-            let ext_val = cap_obj
-                .entry("extensions".to_string())
-                .or_insert_with(|| json!({}));
-            if !ext_val.is_object() {
-                *ext_val = json!({});
-            }
-            if let Some(ext_obj) = ext_val.as_object_mut() {
-                ext_obj.insert(
-                    UI_EXTENSION.to_string(),
-                    json!({
-                        "mimeTypes": [APP_MIME]
-                    }),
-                );
-            }
-        } else if let Some(ext_obj) = cap_obj.get_mut("extensions").and_then(Value::as_object_mut) {
-            ext_obj.remove(UI_EXTENSION);
-            if ext_obj.is_empty() {
-                cap_obj.remove("extensions");
-            }
-        }
+    if apps_capable {
+        ext_obj.insert(UI_EXTENSION.into(), json!({ "mimeTypes": [APP_MIME] }));
+    } else {
+        ext_obj.remove(UI_EXTENSION);
     }
+    if !ext_obj.is_empty() {
+        cap_obj.insert("extensions".into(), Value::Object(ext_obj));
+    }
+
     json!({
         "protocolVersion": protocol_version,
-        "capabilities": capabilities,
+        "capabilities": Value::Object(cap_obj),
         "serverInfo": {
             "name": server_name,
             "version": server_version
@@ -286,18 +372,16 @@ pub fn build_initialize_result(
 
 /// Filters a serialized tool catalog for `tools/list` using [`ToolVisibility::from_tool_json`].
 pub fn filter_tools_for_session(tools: &[Value], apps_capable: bool) -> Vec<Value> {
-    tools
-        .iter()
-        .filter(|tool| ToolVisibility::from_tool_json(tool).is_allowed(apps_capable))
-        .cloned()
-        .collect()
+    let mut out = Vec::with_capacity(tools.len());
+    for tool in tools {
+        if ToolVisibility::from_tool_json(tool).is_allowed(apps_capable) {
+            out.push(tool.clone());
+        }
+    }
+    out
 }
 
 /// Session-level capability gate for `tools/call` against the same tool catalog used by `tools/list`.
-///
-/// Returns `true` only if `tool_name` exists in `tools` AND the session's `apps_capable` state
-/// allows exposing it. When the server can distinguish model vs. embedded-app callers, prefer
-/// [`is_tool_callable_by_in_catalog`].
 pub fn is_tool_allowed_in_catalog(tool_name: &str, tools: &[Value], apps_capable: bool) -> bool {
     tools.iter().any(|tool| {
         tool.get("name").and_then(Value::as_str) == Some(tool_name)
@@ -320,23 +404,23 @@ pub fn is_tool_callable_by_in_catalog(
 
 /// Builds a JSON-RPC 2.0 success response object.
 pub fn jsonrpc_ok(id: Value, result: Value) -> Value {
-    json!({
-        "jsonrpc": "2.0",
-        "id": id,
-        "result": result
-    })
+    let mut m = Map::with_capacity(3);
+    m.insert("jsonrpc".into(), Value::String("2.0".into()));
+    m.insert("id".into(), id);
+    m.insert("result".into(), result);
+    Value::Object(m)
 }
 
 /// Builds a JSON-RPC 2.0 error response object.
 pub fn jsonrpc_error(id: Value, code: i64, message: impl Into<String>) -> Value {
-    json!({
-        "jsonrpc": "2.0",
-        "id": id,
-        "error": {
-            "code": code,
-            "message": message.into()
-        }
-    })
+    let mut err = Map::with_capacity(2);
+    err.insert("code".into(), Value::Number(code.into()));
+    err.insert("message".into(), Value::String(message.into()));
+    let mut m = Map::with_capacity(3);
+    m.insert("jsonrpc".into(), Value::String("2.0".into()));
+    m.insert("id".into(), id);
+    m.insert("error".into(), Value::Object(err));
+    Value::Object(m)
 }
 
 /// Builds a JSON-RPC 2.0 `-32600` Invalid Request response with `id: null`.
@@ -377,18 +461,12 @@ where
         return Some(invalid_request_error("Invalid Request"));
     };
 
-    let strict_mcp_id = mcp_session.is_some();
     let raw_id = obj.get("id");
     let id_valid = match raw_id {
         None => true,
-        Some(v) if strict_mcp_id => is_valid_mcp_id(v),
+        Some(v) if mcp_session.is_some() => is_valid_mcp_id(v),
         Some(v) => is_valid_jsonrpc_id(v),
     };
-    let safe_err_id = match raw_id {
-        Some(v) if is_valid_jsonrpc_id(v) => v.clone(),
-        _ => Value::Null,
-    };
-
     let valid_version = obj.get("jsonrpc").and_then(Value::as_str) == Some("2.0");
     let method_str = obj
         .get("method")
@@ -397,11 +475,11 @@ where
     let valid_params = obj.get("params").map_or(true, is_valid_jsonrpc_params);
 
     if !id_valid || !valid_version || method_str.is_none() || !valid_params {
-        return Some(jsonrpc_error(
-            if id_valid { safe_err_id } else { Value::Null },
-            INVALID_REQUEST,
-            "Invalid Request",
-        ));
+        let err_id = match raw_id {
+            Some(v) if id_valid && is_valid_jsonrpc_id(v) => v.clone(),
+            _ => Value::Null,
+        };
+        return Some(jsonrpc_error(err_id, INVALID_REQUEST, "Invalid Request"));
     }
 
     if let (Some(snap), Some(method)) = (mcp_session, method_str) {
@@ -430,8 +508,6 @@ where
     }
 
     let resp = handler(item);
-    // JSON-RPC 2.0 notifications (absent `id`) MUST NOT emit a response.
-    // Requests (present `id`) MUST always emit a response.
     raw_id.map(|req_id| {
         resp.unwrap_or_else(|| {
             jsonrpc_error(
@@ -443,61 +519,17 @@ where
     })
 }
 
-/// Dispatches either a single JSON-RPC 2.0 message or a batch array `[...]`.
-///
-/// Rules enforced:
-/// - Empty batch `[]` returns `Some(-32600 Invalid Request)`.
-/// - Notification-only single message or batch returns `None` (no wire reply).
-/// - Mixed batches omit notifications and return only responses in a JSON array.
-/// - Non-object entries, invalid `id` types, scalar `params`, or malformed requests return
-///   `-32600 Invalid Request` (never echoing invalid `id` values).
-/// - Requests with a valid `id` always receive a response (`-32603` if handler returns `None`).
-pub fn dispatch_jsonrpc<F>(msg: &Value, mut handler: F) -> Option<Value>
+fn dispatch_value<F>(msg: &Value, mcp_session: Option<McpSession>, handler: &mut F) -> Option<Value>
 where
     F: FnMut(&Value) -> Option<Value>,
 {
-    if let Some(batch) = msg.as_array() {
-        if batch.is_empty() {
-            return Some(invalid_request_error("Invalid Request: empty batch"));
-        }
-        let responses: Vec<Value> = batch
-            .iter()
-            .filter_map(|item| dispatch_single_item(item, None, &mut handler))
-            .collect();
-        if responses.is_empty() {
-            None
-        } else {
-            Some(Value::Array(responses))
-        }
-    } else {
-        dispatch_single_item(msg, None, &mut handler)
+    let Some(batch) = msg.as_array() else {
+        return dispatch_single_item(msg, mcp_session, handler);
+    };
+    if batch.is_empty() {
+        return Some(invalid_request_error("Invalid Request: empty batch"));
     }
-}
-
-/// MCP-aware JSON-RPC 2.0 dispatcher enforcing protocol lifecycle and batching rules.
-///
-/// Takes `McpSession` by value (`Copy`), snapshotting `initialized` and `supports_jsonrpc_batch()`
-/// before invoking `handler` so callers can mutate their `session` inside `handler` without
-/// borrow conflicts (`E0502`).
-///
-/// In addition to [`dispatch_jsonrpc`] checks, this enforces:
-/// - MCP request `id` MUST be a string or integer (never `null`, float, bool, array, or object).
-/// - Pre-initialization requests other than `"initialize"` or `"ping"` are rejected with `-32600`.
-/// - Duplicate `"initialize"` requests after initialization are rejected with `-32600`.
-/// - JSON-RPC batch arrays are rejected when `initialize` is inside a batch (forbidden by MCP
-///   `2025-03-26`) or when the negotiated session version is `2025-06-18` or newer (batching
-///   removed from MCP).
-pub fn dispatch_mcp_jsonrpc<F>(session: McpSession, msg: &Value, mut handler: F) -> Option<Value>
-where
-    F: FnMut(&Value) -> Option<Value>,
-{
-    let snap = session;
-    let supports_batch = snap.supports_jsonrpc_batch();
-
-    if let Some(batch) = msg.as_array() {
-        if batch.is_empty() {
-            return Some(invalid_request_error("Invalid Request: empty batch"));
-        }
+    if let Some(snap) = mcp_session {
         let contains_initialize = batch.iter().any(|item| {
             item.as_object()
                 .and_then(|o| o.get("method"))
@@ -509,35 +541,60 @@ where
                 "Invalid Request: initialize cannot be sent in a JSON-RPC batch",
             ));
         }
-        if !supports_batch {
+        if !snap.supports_jsonrpc_batch() {
             return Some(invalid_request_error(format!(
                 "Invalid Request: JSON-RPC batching is not supported in MCP {}",
                 snap.protocol_version
             )));
         }
-        let responses: Vec<Value> = batch
-            .iter()
-            .filter_map(|item| dispatch_single_item(item, Some(snap), &mut handler))
-            .collect();
-        if responses.is_empty() {
-            None
-        } else {
-            Some(Value::Array(responses))
+    }
+    let mut responses = Vec::with_capacity(batch.len());
+    for item in batch {
+        if let Some(resp) = dispatch_single_item(item, mcp_session, handler) {
+            responses.push(resp);
         }
+    }
+    if responses.is_empty() {
+        None
     } else {
-        dispatch_single_item(msg, Some(snap), &mut handler)
+        Some(Value::Array(responses))
     }
 }
 
+/// Dispatches either a single JSON-RPC 2.0 message or a batch array `[...]`.
+pub fn dispatch_jsonrpc<F>(msg: &Value, mut handler: F) -> Option<Value>
+where
+    F: FnMut(&Value) -> Option<Value>,
+{
+    dispatch_value(msg, None, &mut handler)
+}
+
+/// MCP-aware JSON-RPC 2.0 dispatcher enforcing protocol lifecycle and batching rules.
+pub fn dispatch_mcp_jsonrpc<F>(session: McpSession, msg: &Value, mut handler: F) -> Option<Value>
+where
+    F: FnMut(&Value) -> Option<Value>,
+{
+    dispatch_value(msg, Some(session), &mut handler)
+}
+
 /// Parses a raw JSON-RPC 2.0 text frame and dispatches it via [`dispatch_jsonrpc`].
-///
-/// Returns `Some(-32700 Parse Error)` on invalid JSON.
 pub fn dispatch_jsonrpc_str<F>(raw: &str, handler: F) -> Option<Value>
 where
     F: FnMut(&Value) -> Option<Value>,
 {
     match serde_json::from_str::<Value>(raw) {
         Ok(val) => dispatch_jsonrpc(&val, handler),
+        Err(e) => Some(parse_error(format!("Parse error: {e}"))),
+    }
+}
+
+/// Parses a raw JSON-RPC 2.0 text frame and dispatches it via [`dispatch_mcp_jsonrpc`].
+pub fn dispatch_mcp_jsonrpc_str<F>(session: McpSession, raw: &str, handler: F) -> Option<Value>
+where
+    F: FnMut(&Value) -> Option<Value>,
+{
+    match serde_json::from_str::<Value>(raw) {
+        Ok(val) => dispatch_mcp_jsonrpc(session, &val, handler),
         Err(e) => Some(parse_error(format!("Parse error: {e}"))),
     }
 }
@@ -579,7 +636,6 @@ mod tests {
 
     #[test]
     fn enforces_strict_sep1865_mimetypes_negotiation() {
-        // Valid: array explicitly containing "text/html;profile=mcp-app"
         let ok_params = json!({
             "protocolVersion": "2025-11-25",
             "capabilities": {
@@ -592,7 +648,6 @@ mod tests {
         });
         assert!(client_supports_mcp_apps(&ok_params));
 
-        // Reject every non-compliant shape
         let invalid_cases = [
             json!({}),
             json!({"capabilities": {}}),
@@ -610,7 +665,6 @@ mod tests {
             );
         }
 
-        // build_initialize_result omits ui extension when apps_capable == false
         let res_no_apps = build_initialize_result("demo", "0.1.0", "2025-11-25", false, None);
         assert!(res_no_apps["capabilities"].get("extensions").is_none());
 
@@ -624,8 +678,6 @@ mod tests {
     #[test]
     fn enforces_shared_tool_visibility_across_list_and_call() {
         let catalog = sample_catalog();
-
-        // Standard (non-apps) session hides app-only tools in BOTH tools/list and tools/call
         let listed_plain = filter_tools_for_session(&catalog, false);
         let names_plain: Vec<&str> = listed_plain
             .iter()
@@ -637,7 +689,6 @@ mod tests {
         assert!(!is_tool_allowed_in_catalog("panel_poll", &catalog, false));
         assert!(!is_tool_allowed_in_catalog("unknown_tool", &catalog, false));
 
-        // Apps-capable session exposes app-only tools in BOTH tools/list and tools/call
         let listed_apps = filter_tools_for_session(&catalog, true);
         assert_eq!(listed_apps.len(), 3);
         assert!(is_tool_allowed_in_catalog("panel_poll", &catalog, true));
@@ -680,12 +731,10 @@ mod tests {
             }
         };
 
-        // Empty batch -> -32600 Invalid Request
         let empty = dispatch_jsonrpc(&json!([]), &mut handle).expect("empty batch returns error");
         assert_eq!(empty["error"]["code"], INVALID_REQUEST);
         assert_eq!(empty["id"], Value::Null);
 
-        // Notification-only batch -> None (no response)
         let notif_only = dispatch_jsonrpc(
             &json!([
                 {"jsonrpc": "2.0", "method": "notifications/initialized"},
@@ -695,7 +744,6 @@ mod tests {
         );
         assert!(notif_only.is_none());
 
-        // Mixed batch: initialize (non-apps) + notification + app-only tools/call (rejected!) + invalid item
         let mixed = dispatch_jsonrpc(
             &json!([
                 {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}},
@@ -719,14 +767,12 @@ mod tests {
         assert_eq!(arr[3]["id"], 3);
         assert_eq!(arr[3]["result"], json!({}));
 
-        // Invalid JSON -> -32700 Parse Error
         let bad_json = dispatch_jsonrpc_str("{not-json", &mut handle).expect("parse error");
         assert_eq!(bad_json["error"]["code"], PARSE_ERROR);
     }
 
     #[test]
     fn enforces_mcp_batch_rules_strict_ids_extensions_merge_and_caller_visibility() {
-        // 1. build_initialize_result merges sibling extensions & strips UI_EXTENSION when apps_capable=false
         let extra = json!({
             "extensions": {
                 "com.example/telemetry": { "enabled": true },
@@ -753,7 +799,6 @@ mod tests {
             json!([APP_MIME])
         );
 
-        // 2. ModelOnly vs AppOnly vs ModelAndApp caller authorization
         let catalog = vec![
             json!({"name": "model_only", "_meta": {"ui": {"visibility": ["model"]}}}),
             json!({"name": "app_only", "_meta": {"ui": {"visibility": ["app"]}}}),
@@ -790,7 +835,6 @@ mod tests {
             false
         ));
 
-        // 3. try_negotiate validates required fields and leaves session uninitialized on error
         let mut session = McpSession::default();
         assert!(session.try_negotiate(&json!({})).is_err());
         assert!(!session.initialized);
@@ -806,7 +850,6 @@ mod tests {
         assert!(session.initialized);
         assert!(!session.supports_jsonrpc_batch());
 
-        // 4. dispatch_mcp_jsonrpc rejects batches on 2025-11-25, null id, scalar params, and None responses
         let batch_err = dispatch_mcp_jsonrpc(
             session,
             &json!([{"jsonrpc": "2.0", "id": 1, "method": "ping"}]),
@@ -840,7 +883,6 @@ mod tests {
         assert_eq!(missing_resp_err["id"], 7);
         assert_eq!(missing_resp_err["error"]["code"], INTERNAL_ERROR);
 
-        // 5. Legacy 2025-03-26 session still rejects batched initialize
         let mut legacy = McpSession::default();
         legacy.negotiate(&json!({"protocolVersion": "2025-03-26"}));
         assert!(legacy.supports_jsonrpc_batch());
@@ -873,7 +915,6 @@ mod tests {
             assert!(!vis.is_callable_by(ToolCaller::App, true));
         }
 
-        // Absent visibility still defaults to ModelAndApp
         let absent = json!({"name": "open", "_meta": {"ui": {}}});
         assert_eq!(
             ToolVisibility::from_tool_json(&absent),
@@ -895,7 +936,6 @@ mod tests {
         let mut session = McpSession::default();
         let mut handler_calls = 0usize;
 
-        // Pre-init non-ping/non-initialize request is rejected with -32600 without invoking handler
         let pre_err = dispatch_mcp_jsonrpc(
             session,
             &json!({"jsonrpc": "2.0", "id": 10, "method": "tools/call", "params": {"name": "x"}}),
@@ -909,7 +949,6 @@ mod tests {
         assert_eq!(pre_err["error"]["code"], INVALID_REQUEST);
         assert_eq!(handler_calls, 0);
 
-        // Pre-init notification is dropped silently (no wire response, no handler call)
         let pre_notif = dispatch_mcp_jsonrpc(
             session,
             &json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
@@ -921,7 +960,6 @@ mod tests {
         assert!(pre_notif.is_none());
         assert_eq!(handler_calls, 0);
 
-        // Pre-init ping IS allowed
         let pre_ping = dispatch_mcp_jsonrpc(
             session,
             &json!({"jsonrpc": "2.0", "id": 11, "method": "ping"}),
@@ -931,7 +969,6 @@ mod tests {
         assert_eq!(pre_ping["id"], 11);
         assert_eq!(pre_ping["result"], json!({}));
 
-        // First initialize mutates `session` directly inside `handler` (no E0502 because McpSession: Copy)
         let init_ok = dispatch_mcp_jsonrpc(
             session,
             &json!({
@@ -964,7 +1001,6 @@ mod tests {
         assert!(session.apps_capable);
         assert_eq!(session.protocol_version, "2025-11-25");
 
-        // Duplicate initialize is rejected by BOTH try_negotiate and dispatch_mcp_jsonrpc
         assert!(session
             .try_negotiate(&json!({
                 "protocolVersion": "2025-03-26",
@@ -990,13 +1026,42 @@ mod tests {
         assert_eq!(dup_init["error"]["code"], INVALID_REQUEST);
         assert_eq!(handler_calls, 0);
 
-        // Negotiated version & capabilities remain frozen (cannot downgrade to re-enable batching)
         assert_eq!(session.protocol_version, "2025-11-25");
         assert!(session.apps_capable);
         assert!(!session.supports_jsonrpc_batch());
-        // Even direct negotiate() on initialized session preserves frozen state
         let (ver_after, apps_after) = session.negotiate(&json!({"protocolVersion": "2025-03-26"}));
         assert_eq!(ver_after, "2025-11-25");
         assert!(apps_after);
+    }
+
+    #[test]
+    fn bounded_frame_reads_crlf_drains_oversized_and_writes_ndjson() {
+        let mut cursor = io::BufReader::with_capacity(
+            4,
+            io::Cursor::new(b"{\"a\":1}\r\n01234567890123456789\nok\n".as_slice()),
+        );
+        let mut scratch = Vec::new();
+        assert_eq!(
+            read_bounded_frame(&mut cursor, 10, &mut scratch).unwrap(),
+            BoundedFrame::Line("{\"a\":1}".to_string())
+        );
+        assert_eq!(
+            read_bounded_frame(&mut cursor, 10, &mut scratch).unwrap(),
+            BoundedFrame::TooLarge
+        );
+        assert_eq!(
+            read_bounded_frame(&mut cursor, 10, &mut scratch).unwrap(),
+            BoundedFrame::Line("ok".to_string())
+        );
+        assert_eq!(
+            read_bounded_frame(&mut cursor, 10, &mut scratch).unwrap(),
+            BoundedFrame::Eof
+        );
+
+        let mut wire = Vec::new();
+        write_jsonrpc_frame(&mut wire, &jsonrpc_ok(json!(1), json!({"ok": true}))).unwrap();
+        assert!(wire.ends_with(b"\n"));
+        let parsed: Value = serde_json::from_slice(&wire).unwrap();
+        assert_eq!(parsed["result"]["ok"], true);
     }
 }
