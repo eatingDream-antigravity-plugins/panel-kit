@@ -1,7 +1,7 @@
 # Panel Kit (`agy-mcp-kit`) — AI Agent Guide & API Reference
 
 **Panel Kit** ([`eatingDream-antigravity-plugins/panel-kit`](https://github.com/eatingDream-antigravity-plugins/panel-kit), crate `agy-mcp-kit`, <https://eatingdream.dev>) uses a **canonical source + standalone vendored sync** workflow:
-- **Canonical Source**: All runtime primitives and Lucid Indigo panel standards live and are tested here (`cargo test --locked`, `npm run typecheck && npm test` running `node --test panel/test/kit.test.ts`).
+- **Canonical Source**: All runtime primitives and Lucid Indigo panel standards live and are tested here (`cargo test --locked`, `cargo +1.75.0 test --locked --all-targets`, and `npm run typecheck && npm test`).
 - **Standalone Sync**: Downstream plugins — [Context Radar](https://github.com/eatingDream-antigravity-plugins/context-radar), [Clam Guard](https://github.com/eatingDream-antigravity-plugins/clam-guard), [Remote Cast](https://github.com/eatingDream-antigravity-plugins/remote-cast), and [Colab Deck](https://github.com/eatingDream-antigravity-plugins/colab-deck) — vendor only the files they need via `scripts/sync-kit.sh`, recording version/commit metadata in `.agy-kit-sync.json`.
 
 ---
@@ -34,7 +34,8 @@ Only depends on `serde` and `serde_json`. Every module is self-contained so it c
 - **JSON-RPC 2.0 & MCP Dispatch**:
   - `dispatch_mcp_jsonrpc(session: McpSession, msg: &Value, handler) -> Option<Value>` — takes `McpSession` by value (`Copy`, avoiding borrow conflicts when `handler` mutates `session`), enforces string/integer MCP IDs, rejects pre-initialization requests (except `initialize`/`ping`), rejects duplicate `initialize`, forbids batched `initialize`, and rejects JSON-RPC batches on MCP `>= 2025-06-18`.
   - `dispatch_jsonrpc(msg: &Value, handler) -> Option<Value>` — generic JSON-RPC 2.0 dispatcher for single requests, notifications (returns `None`), and batch arrays `[...]` (empty `[]` returns `-32600`; notification-only batch returns `None`).
-  - `dispatch_jsonrpc_str(raw: &str, handler) -> Option<Value>` — returns `-32700` on invalid JSON.
+  - `dispatch_jsonrpc_str(raw: &str, handler) -> Option<Value>` & `dispatch_mcp_jsonrpc_str(session: McpSession, raw: &str, handler) -> Option<Value>` — return `-32700` on invalid JSON.
+  - `BoundedFrame::{Line(String), TooLarge, Eof}`, `read_bounded_frame(reader, max_bytes, scratch) -> io::Result<BoundedFrame>`, and `write_jsonrpc_frame(writer, &msg) -> io::Result<()>` — caller-capped newline-delimited UTF-8 stdio framing with CRLF split handling, `EINTR` retry, and oversized-line draining (each consumer retains its own cap, e.g. 1/4/16 MiB).
 
 ### `src/swr_cache.rs`
 - `SwrConfig { fresh_ttl, cold_wait_timeout, error_backoff, max_stale_ttl, thread_name }`

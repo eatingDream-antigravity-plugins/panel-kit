@@ -8,7 +8,7 @@
 - [kit-manifest.json](kit-manifest.json): Canonical file map of all syncable kit files
 
 ## Rust Modules (`serde` + `serde_json` only)
-- [src/mcp_protocol.rs](src/mcp_protocol.rs): MCP version negotiation, strict SEP-1865 `mimeTypes` check, shared `tools/list` + `tools/call` visibility gate, JSON-RPC 2.0 single & batch dispatch
+- [src/mcp_protocol.rs](src/mcp_protocol.rs): MCP version negotiation, strict SEP-1865 `mimeTypes` check, shared `tools/list` + `tools/call` visibility gate, bounded NDJSON stdio framing (`read_bounded_frame`, `write_jsonrpc_frame`), JSON-RPC 2.0 single & batch dispatch
 - [src/swr_cache.rs](src/swr_cache.rs): Generic single-flight background `SwrCache<T>` with `<1 ms` warm reads and `rev` / `is_unchanged` polling
 - [src/html_boot.rs](src/html_boot.rs): Split-point `HtmlLoader` with `(mtime, len)` cache and safe inline-script JSON escaping
 - [src/test_guard.rs](src/test_guard.rs): Compile-time `#[cfg(test)]` refusal helper (`ensure_not_in_test`, `guard_host_effect!`)

@@ -7,7 +7,7 @@
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "node --test panel/test/kit.test.ts"
+    "test": "node --test panel/test/kit.test.ts panel/test/pbt_and_model.test.ts"
   },
   "devDependencies": {
     "@types/node": "26.6.11",

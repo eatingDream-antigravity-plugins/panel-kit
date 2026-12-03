@@ -14,9 +14,10 @@ pub use html_boot::{
 };
 pub use mcp_protocol::{
     build_initialize_result, client_supports_mcp_apps, dispatch_jsonrpc, dispatch_jsonrpc_str,
-    dispatch_mcp_jsonrpc, filter_tools_for_session, invalid_request_error,
-    is_tool_allowed_in_catalog, is_tool_callable_by_in_catalog, jsonrpc_error, jsonrpc_ok,
-    negotiate_protocol_version, parse_error, McpSession, ToolCaller, ToolVisibility, APP_MIME,
+    dispatch_mcp_jsonrpc, dispatch_mcp_jsonrpc_str, filter_tools_for_session,
+    invalid_request_error, is_tool_allowed_in_catalog, is_tool_callable_by_in_catalog,
+    jsonrpc_error, jsonrpc_ok, negotiate_protocol_version, parse_error, read_bounded_frame,
+    write_jsonrpc_frame, BoundedFrame, McpSession, ToolCaller, ToolVisibility, APP_MIME,
     INTERNAL_ERROR, INVALID_PARAMS, INVALID_REQUEST, LATEST_PROTOCOL_VERSION, METHOD_NOT_FOUND,
     PARSE_ERROR, SUPPORTED_PROTOCOL_VERSIONS, UI_EXTENSION,
 };

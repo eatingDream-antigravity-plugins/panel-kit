@@ -2,17 +2,68 @@
 //!
 //! Pre-locates the boot-script injection slot once when a template is loaded so warm
 //! `resources/read` calls perform a single metadata stat (no template file re-read)
-//! and a single pre-sized allocation (`<0.3 ms`).
+//! and escape dynamic boot JSON in a single `serde_json::ser::Formatter` pass.
 
-use serde_json::Value;
+use serde::Serialize;
+use serde_json::{ser::Formatter, Serializer, Value};
 use std::fs;
-use std::io::Read;
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::UNIX_EPOCH;
 
 /// Maximum disk HTML template size accepted by [`HtmlLoader::load`] (10 MiB).
 const MAX_TEMPLATE_BYTES: u64 = 10 * 1024 * 1024;
+
+/// Sorted ES reserved keywords rejected as bare dot-access `window.<name>` identifiers.
+const JS_RESERVED_KEYWORDS: &[&str] = &[
+    "await",
+    "break",
+    "case",
+    "catch",
+    "class",
+    "const",
+    "continue",
+    "debugger",
+    "default",
+    "delete",
+    "do",
+    "else",
+    "enum",
+    "export",
+    "extends",
+    "false",
+    "finally",
+    "for",
+    "function",
+    "if",
+    "implements",
+    "import",
+    "in",
+    "instanceof",
+    "interface",
+    "let",
+    "new",
+    "null",
+    "package",
+    "private",
+    "protected",
+    "public",
+    "return",
+    "static",
+    "super",
+    "switch",
+    "this",
+    "throw",
+    "true",
+    "try",
+    "typeof",
+    "var",
+    "void",
+    "while",
+    "with",
+    "yield",
+];
 
 /// Pre-split HTML template ready for fast boot-script injection.
 #[derive(Debug, Clone)]
@@ -63,8 +114,7 @@ impl CompiledTemplate {
     /// `window["..."]=<json>;`) statement and injects it at the split point.
     ///
     /// Rejects empty names or prototype-polluting keys (`__proto__`, `constructor`, `prototype`)
-    /// by returning an error via [`Self::try_render_with_global_json`]; this infallible wrapper
-    /// falls back to a harmless `/* invalid boot global */` comment if given a reserved key.
+    /// via [`Self::try_render_with_global_json`], falling back to `/* invalid boot global */`.
     pub fn render_with_global_json(&self, global_var: &str, data: &Value) -> String {
         match self.try_render_with_global_json(global_var, data) {
             Ok(html) => html,
@@ -88,12 +138,7 @@ impl CompiledTemplate {
         let escaped = serialize_boot_json(data);
         if is_safe_js_identifier(global_var) {
             let mut out = String::with_capacity(
-                self.prefix.len()
-                    + "window.".len()
-                    + global_var.len()
-                    + 2
-                    + escaped.len()
-                    + self.suffix.len(),
+                self.prefix.len() + 9 + global_var.len() + escaped.len() + self.suffix.len(),
             );
             out.push_str(&self.prefix);
             out.push_str("window.");
@@ -106,12 +151,7 @@ impl CompiledTemplate {
         } else {
             let key_json = serialize_boot_json(&Value::String(global_var.to_string()));
             let mut out = String::with_capacity(
-                self.prefix.len()
-                    + "window[".len()
-                    + key_json.len()
-                    + 3
-                    + escaped.len()
-                    + self.suffix.len(),
+                self.prefix.len() + 10 + key_json.len() + escaped.len() + self.suffix.len(),
             );
             out.push_str(&self.prefix);
             out.push_str("window[");
@@ -129,70 +169,20 @@ fn is_reserved_global_key(name: &str) -> bool {
     matches!(name, "__proto__" | "constructor" | "prototype")
 }
 
-fn is_js_reserved_keyword(name: &str) -> bool {
-    matches!(
-        name,
-        "await"
-            | "break"
-            | "case"
-            | "catch"
-            | "class"
-            | "const"
-            | "continue"
-            | "debugger"
-            | "default"
-            | "delete"
-            | "do"
-            | "else"
-            | "enum"
-            | "export"
-            | "extends"
-            | "false"
-            | "finally"
-            | "for"
-            | "function"
-            | "if"
-            | "implements"
-            | "import"
-            | "in"
-            | "instanceof"
-            | "interface"
-            | "let"
-            | "new"
-            | "null"
-            | "package"
-            | "private"
-            | "protected"
-            | "public"
-            | "return"
-            | "static"
-            | "super"
-            | "switch"
-            | "this"
-            | "throw"
-            | "true"
-            | "try"
-            | "typeof"
-            | "var"
-            | "void"
-            | "while"
-            | "with"
-            | "yield"
-    )
-}
-
 /// Returns `true` when `name` is a plain ASCII JS identifier safe for standalone or
 /// `window.<name>` dot access (rejects prototype-polluting keys and ES reserved keywords).
 pub fn is_safe_js_identifier(name: &str) -> bool {
-    if name.is_empty() || is_reserved_global_key(name) || is_js_reserved_keyword(name) {
+    if name.is_empty()
+        || is_reserved_global_key(name)
+        || JS_RESERVED_KEYWORDS.binary_search(&name).is_ok()
+    {
         return false;
     }
-    let mut chars = name.chars();
-    let Some(first) = chars.next() else {
-        return false;
-    };
-    (first.is_ascii_alphabetic() || first == '_' || first == '$')
-        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$')
+    let bytes = name.as_bytes();
+    (bytes[0].is_ascii_alphabetic() || bytes[0] == b'_' || bytes[0] == b'$')
+        && bytes[1..]
+            .iter()
+            .all(|&b| b.is_ascii_alphanumeric() || b == b'_' || b == b'$')
 }
 
 struct CachedHtml {
@@ -252,9 +242,7 @@ impl HtmlLoader {
             if let Ok(exe) = std::env::current_exe() {
                 if let Some(plugin_root) = exe.parent().and_then(Path::parent) {
                     let mut p = plugin_root.to_path_buf();
-                    for seg in relative_segments {
-                        p.push(seg);
-                    }
+                    p.extend(relative_segments);
                     candidate_paths.push(p);
                 }
             }
@@ -267,12 +255,8 @@ impl HtmlLoader {
         let _ = self.load();
     }
 
-    /// Returns the compiled template, serving from the in-memory cache whenever `(path, mtime, len)`
-    /// matches, trying subsequent candidate paths if an earlier candidate is unreadable/empty/oversized,
-    /// and falling back to the embedded template if no readable override exists.
-    ///
-    /// Opens each candidate file once and inspects `file.metadata()` on the open descriptor with
-    /// a `10 MiB` upper bound to avoid metadata/read path-swap TOCTOU races.
+    /// Returns the compiled template, serving from cache on `(path, mtime, len)` match,
+    /// skipping unreadable/empty/oversized candidates, and falling back to embedded HTML.
     pub fn load(&self) -> Arc<CompiledTemplate> {
         for path in &self.candidate_paths {
             let Ok(file) = fs::File::open(path) else {
@@ -281,19 +265,15 @@ impl HtmlLoader {
             let Ok(meta) = file.metadata() else {
                 continue;
             };
-            if !meta.is_file() {
-                continue;
-            }
             let size = meta.len();
-            if size == 0 || size > MAX_TEMPLATE_BYTES {
+            if !meta.is_file() || size == 0 || size > MAX_TEMPLATE_BYTES {
                 continue;
             }
             let mtime_ns = meta
                 .modified()
                 .ok()
                 .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                .map(|d| d.as_nanos())
-                .unwrap_or(0);
+                .map_or(0, |d| d.as_nanos());
 
             {
                 let cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
@@ -304,16 +284,12 @@ impl HtmlLoader {
                 }
             }
 
-            let mut text = String::new();
+            let mut text = String::with_capacity(size as usize);
             let read_ok = file
                 .take(MAX_TEMPLATE_BYTES + 1)
                 .read_to_string(&mut text)
                 .is_ok();
-            if read_ok
-                && !text.is_empty()
-                && (text.len() as u64) <= MAX_TEMPLATE_BYTES
-                && (text.len() as u64) == size
-            {
+            if read_ok && !text.is_empty() && (text.len() as u64) == size {
                 let template = Arc::new(CompiledTemplate::from_html(&text, &self.placeholder));
                 let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
                 *cache = Some(CachedHtml {
@@ -334,29 +310,74 @@ impl HtmlLoader {
     }
 }
 
+/// Fast byte-chunked escaper writing `raw` to `writer` while neutralizing `<`, `>`, `&`, `U+2028`, `U+2029`.
+#[inline]
+fn write_escaped_fragment<W: ?Sized + Write>(writer: &mut W, raw: &str) -> io::Result<()> {
+    let bytes = raw.as_bytes();
+    let len = bytes.len();
+    let mut start = 0usize;
+    let mut i = 0usize;
+    while i < len {
+        let esc = match bytes[i] {
+            b'<' => Some((b"\\u003c".as_slice(), 1usize)),
+            b'>' => Some((b"\\u003e".as_slice(), 1usize)),
+            b'&' => Some((b"\\u0026".as_slice(), 1usize)),
+            0xE2 if i + 2 < len && bytes[i + 1] == 0x80 => match bytes[i + 2] {
+                0xA8 => Some((b"\\u2028".as_slice(), 3usize)),
+                0xA9 => Some((b"\\u2029".as_slice(), 3usize)),
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some((rep, step)) = esc {
+            if start < i {
+                writer.write_all(&bytes[start..i])?;
+            }
+            writer.write_all(rep)?;
+            i += step;
+            start = i;
+        } else {
+            i += 1;
+        }
+    }
+    if start < len {
+        writer.write_all(&bytes[start..len])?;
+    }
+    Ok(())
+}
+
+/// Single-pass `serde_json` formatter escaping inline-script hazards directly inside string fragments.
+struct InlineScriptFormatter;
+
+impl Formatter for InlineScriptFormatter {
+    #[inline]
+    fn write_string_fragment<W: ?Sized + Write>(
+        &mut self,
+        writer: &mut W,
+        fragment: &str,
+    ) -> io::Result<()> {
+        write_escaped_fragment(writer, fragment)
+    }
+}
+
 /// Escapes raw JSON for safe embedding inside an HTML `<script>` element.
 ///
 /// Neutralizes `</script>`, `<script>`, `<!--`, `-->`, HTML entity sequences (`&`),
 /// and JavaScript line separators (`U+2028`, `U+2029`).
 pub fn escape_json_for_inline_script(raw_json: &str) -> String {
-    let mut out = String::with_capacity(raw_json.len() + 32);
-    for ch in raw_json.chars() {
-        match ch {
-            '<' => out.push_str("\\u003c"),
-            '>' => out.push_str("\\u003e"),
-            '&' => out.push_str("\\u0026"),
-            '\u{2028}' => out.push_str("\\u2028"),
-            '\u{2029}' => out.push_str("\\u2029"),
-            c => out.push(c),
-        }
-    }
-    out
+    let mut buf = Vec::with_capacity(raw_json.len() + 32);
+    let _ = write_escaped_fragment(&mut buf, raw_json);
+    String::from_utf8(buf).unwrap_or_else(|_| "null".to_string())
 }
 
-/// Serializes a JSON value and escapes it for safe inline `<script>` injection.
+/// Serializes a JSON value and escapes it for safe inline `<script>` injection in a single pass.
 pub fn serialize_boot_json(val: &Value) -> String {
-    let raw = serde_json::to_string(val).unwrap_or_else(|_| "null".to_string());
-    escape_json_for_inline_script(&raw)
+    let mut buf = Vec::with_capacity(256);
+    let mut ser = Serializer::with_formatter(&mut buf, InlineScriptFormatter);
+    if val.serialize(&mut ser).is_err() {
+        return "null".to_string();
+    }
+    String::from_utf8(buf).unwrap_or_else(|_| "null".to_string())
 }
 
 #[cfg(test)]
@@ -384,9 +405,12 @@ mod tests {
         assert!(escaped.contains("\\u2028"));
         assert!(escaped.contains("\\u2029"));
 
-        // Must remain valid JSON that round-trips identically.
         let parsed: Value = serde_json::from_str(&escaped).expect("escaped output is valid JSON");
         assert_eq!(parsed, payload);
+        assert_eq!(
+            escaped,
+            escape_json_for_inline_script(&serde_json::to_string(&payload).unwrap())
+        );
     }
 
     #[test]
@@ -402,20 +426,17 @@ mod tests {
         let embedded = "<html><script>/*__BOOT__*/</script></html>";
         let loader = HtmlLoader::new(embedded, "/*__BOOT__*/", vec![tmp.clone()]);
 
-        // Missing file -> embedded fallback
         let rendered_embedded = loader.render_boot("__APP__", &json!({"v": 1}));
         assert_eq!(
             rendered_embedded,
             "<html><script>window.__APP__={\"v\":1};</script></html>"
         );
 
-        // Disk override -> loaded and cached by (mtime, size)
         fs::write(&tmp, "<!doctype html><script>/*__BOOT__*/</script>").unwrap();
         let t1 = loader.load();
         let t2 = loader.load();
         assert!(Arc::ptr_eq(&t1, &t2), "warm load should reuse Arc");
 
-        // Warm render latency sanity check (< 5 ms even in debug builds)
         let start = Instant::now();
         let warm_html = loader.render_boot("__APP__", &json!({"ok": true}));
         assert!(start.elapsed() < Duration::from_millis(50));
@@ -424,7 +445,6 @@ mod tests {
             "<!doctype html><script>window.__APP__={\"ok\":true};</script>"
         );
 
-        // Mutate file length -> cache invalidates and reloads
         fs::write(
             &tmp,
             "<!doctype html><!--v2--><script>/*__BOOT__*/</script>",
@@ -464,7 +484,6 @@ mod tests {
         assert!(!injected.contains("</script>//"));
         assert!(injected.contains("window[\"x=1;alert(1)\\u003c/script\\u003e//\"]="));
 
-        // First candidate empty -> falls through to second candidate before embedded
         let ts = std::time::SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
@@ -484,7 +503,6 @@ mod tests {
         let _ = fs::remove_file(&p1);
         let _ = fs::remove_file(&p2);
 
-        // Reserved ES keywords are rejected by is_safe_js_identifier and fall back to bracket notation
         for kw in [
             "return", "class", "function", "var", "const", "let", "await",
         ] {
@@ -499,7 +517,6 @@ mod tests {
         }
         assert!(is_safe_js_identifier("__APP_BOOT__"));
 
-        // Oversized (> 10 MiB) candidate falls back cleanly to embedded template
         let big_path = std::env::temp_dir().join(format!(
             "agy-kit-oversized-{}-{ts}.html",
             std::process::id()
