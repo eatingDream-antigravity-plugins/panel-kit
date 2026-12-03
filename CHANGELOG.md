@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.1](https://github.com/eatingDream-antigravity-plugins/panel-kit/compare/v0.5.0...v0.5.1) (2026-12-03)
+
+
+### Bug Fixes
+
+* **bridge:** recover fast from dropped pre-load ui/initialize probes ([#35](https://github.com/eatingDream-antigravity-plugins/panel-kit/issues/35)) ([06f39ba](https://github.com/eatingDream-antigravity-plugins/panel-kit/commit/06f39ba244e4b7d440fc383428b8f7948ae2569f))
+
 ## [0.5.0](https://github.com/eatingDream-antigravity-plugins/panel-kit/compare/v0.4.8...v0.5.0) (2026-11-30)
 
 
