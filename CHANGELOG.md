@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.2](https://github.com/eatingDream-antigravity-plugins/panel-kit/compare/v0.5.1...v0.5.2) (2026-12-03)
+
+
+### Code Refactoring
+
+* **kit:** epoch bridge FSM, single-pass guard, bounded stdio framing, and PBT/BFS invariants ([#37](https://github.com/eatingDream-antigravity-plugins/panel-kit/issues/37)) ([e6e0f6a](https://github.com/eatingDream-antigravity-plugins/panel-kit/commit/e6e0f6a2bac159791a44d5ddaedb6e08780ef8e9))
+
 ## [0.5.1](https://github.com/eatingDream-antigravity-plugins/panel-kit/compare/v0.5.0...v0.5.1) (2026-12-03)
 
 
