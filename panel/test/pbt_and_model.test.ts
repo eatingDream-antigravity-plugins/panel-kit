@@ -1949,5 +1949,66 @@ describe("Batch 1 TS PBT, Bounded FSM Model Checking (I1), and Failure-Class Mat
       assert.equal(app2.isConnected(), true);
       app2.close();
     }
+
+    // Review regressions: omitted </head> before <body> CSP, multiline RPC alias,
+    // single-RPC nested combinator propagation, and initialized postMessage retry coalescing.
+    {
+      const noCloseHead = checkPanelInvariants(
+        [
+          '<!doctype html><html lang="en" data-theme="dark" style="background:#0B0D12;color-scheme:dark"><head>',
+          '<meta charset="utf-8"><meta name="color-scheme" content="dark">',
+          `<style>${TOKENS_CSS}</style><body style="background:#0B0D12">`,
+          `<meta http-equiv="Content-Security-Policy" content="default-src 'none'">`,
+          '<div id="app"><div class="boot-frame">Loading</div></div><script>const ok = 1;</script></body></html>',
+        ].join("\n")
+      );
+      assert.equal(noCloseHead.ok, false);
+      assert.match(noCloseHead.errors.join("\n"), /missing <head> CSP/i);
+
+      const multiLineAlias = checkRpcSerialization(
+        `async function f() {\n  const pending =\n    app.callTool("a");\n  await Promise.all([pending, app.callTool("b")]);\n}`
+      );
+      assert.equal(multiLineAlias.ok, false);
+
+      const nestedSingleRpc = checkRpcSerialization(
+        `async function f() {\n  await Promise.all([Promise.all([app.callTool("a")]), app.callTool("b")]);\n}`
+      );
+      assert.equal(nestedSingleRpc.ok, false);
+
+      // Retry coalescing when ui/notifications/initialized throws on attempt 0.
+      const { win, doc } = createFakeHost();
+      let initNotifAttempts = 0;
+      const flakyTarget = {
+        postMessage(msg: unknown, _origin: string) {
+          const m = msg as { id?: number; method?: string };
+          if (m.method === "ui/initialize" && m.id !== undefined) {
+            queueMicrotask(() => {
+              win.emit({
+                source: flakyTarget,
+                origin: "https://host.example",
+                data: { jsonrpc: "2.0", id: m.id, result: { protocolVersion: LATEST_PROTOCOL_VERSION } },
+              });
+            });
+          } else if (m.method === "ui/notifications/initialized") {
+            initNotifAttempts += 1;
+            if (initNotifAttempts === 1) throw new Error("transient initialized failure");
+          }
+        },
+      };
+      const flakyApp = App(
+        { name: "retry-init-notif", version: "1.0.0" },
+        {},
+        { window: win, document: doc, target: flakyTarget, targetOrigin: "https://host.example" }
+      );
+      const p1 = flakyApp.connect({ retries: 1, retryDelayMs: 25, initProbeDelaysMs: [] });
+      await new Promise((r) => setTimeout(r, 8));
+      // During backoff after attempt 0 failed on initialized notification, connect() MUST coalesce to p1!
+      const p2 = flakyApp.connect({ retries: 1, retryDelayMs: 25, initProbeDelaysMs: [] });
+      assert.strictEqual(p1, p2);
+      await p1;
+      assert.equal(flakyApp.isConnected(), true);
+      assert.equal(initNotifAttempts, 2);
+      flakyApp.close();
+    }
   });
 });

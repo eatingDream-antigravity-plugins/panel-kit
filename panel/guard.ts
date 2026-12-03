@@ -265,7 +265,10 @@ function scanHtml(html: string): HtmlScan {
     if (name === "html" && !isClose && !res.htmlTag) res.htmlTag = tag;
     else if (name === "head") inHead = !isClose;
     else if (name === "body") {
-      if (!isClose && !res.bodyTag) res.bodyTag = tag;
+      if (!isClose) {
+        inHead = false;
+        if (!res.bodyTag) res.bodyTag = tag;
+      }
       inBody = !isClose;
       if (isClose) appDepth = 0;
     } else if (name === "meta" && !isClose) {
@@ -1044,7 +1047,30 @@ function collectScopedBindings(lex: LexOut, rpcCallRe: RegExp): Map<string, Scop
     let stmtStart = callIdx;
     while (stmtStart > 0) {
       const ch = masked.charCodeAt(stmtStart - 1);
-      if (ch === 59 || isLineTerm(ch)) break;
+      if (ch === 59 || ch === 123 || ch === 125) break;
+      if (isLineTerm(ch)) {
+        // Cross newline only when the statement explicitly continues (e.g. `const p =\n callTool()` or `\n  .callTool()`).
+        let prev = stmtStart - 2;
+        while (prev >= 0 && (masked.charCodeAt(prev) === 32 || masked.charCodeAt(prev) === 9 || isLineTerm(masked.charCodeAt(prev)))) {
+          prev -= 1;
+        }
+        let next = stmtStart;
+        while (next < callIdx && (masked.charCodeAt(next) === 32 || masked.charCodeAt(next) === 9)) {
+          next += 1;
+        }
+        const prevCh = prev >= 0 ? masked.charCodeAt(prev) : 0;
+        const nextCh = next < callIdx ? masked.charCodeAt(next) : 0;
+        const continues =
+          prevCh === 61 || // '='
+          prevCh === 40 || // '('
+          prevCh === 46 || // '.'
+          prevCh === 63 || // '?'
+          prevCh === 58 || // ':'
+          prevCh === 38 || // '&'
+          prevCh === 124 || // '|'
+          nextCh === 46; // '.'
+        if (!continues) break;
+      }
       stmtStart -= 1;
     }
     const lead = masked.slice(stmtStart, callIdx);
@@ -1205,13 +1231,13 @@ function resolveAlias(
   return null;
 }
 
-function findBurstMethod(
+function analyzeCombinatorArgs(
   argSlice: string,
   spanStart: number,
   rpcCallRe: RegExp,
   byIdent: ReadonlyMap<string, readonly ScopedBinding[]>,
   fallback: string
-): string | null {
+): { burst: string | null; singleRpc: string | null } {
   const trimmed = argSlice.trim();
   const isSingleArr =
     trimmed.length >= 2 &&
@@ -1221,14 +1247,15 @@ function findBurstMethod(
   if (!isSingleArr) {
     rpcCallRe.lastIndex = 0;
     const hit = rpcCallRe.exec(argSlice);
-    return hit ? (hit[1] ?? fallback) : resolveAlias(argSlice, spanStart, byIdent);
+    const burst = hit ? (hit[1] ?? fallback) : resolveAlias(argSlice, spanStart, byIdent);
+    return { burst, singleRpc: burst };
   }
   const elems = splitTopCommas(trimmed.slice(1, -1), false).map((e) => e.trim()).filter(Boolean);
   let inFlight = 0;
   let first: string | null = null;
   for (const elem of elems) {
     const aliasHit = resolveAlias(elem, spanStart, byIdent);
-    if (aliasHit) return first ?? aliasHit;
+    if (aliasHit) return { burst: first ?? aliasHit, singleRpc: first ?? aliasHit };
     if (!elem.includes("(")) continue;
     const isSpread = elem.startsWith("...");
     rpcCallRe.lastIndex = 0;
@@ -1237,13 +1264,13 @@ function findBurstMethod(
       const method = m[1] ?? fallback;
       if (!first) first = method;
       const prefix = elem.slice(0, m.index ?? 0);
-      if (isSpread || /=>|\bfunction\b/.test(prefix)) return first;
+      if (isSpread || /=>|\bfunction\b/.test(prefix)) return { burst: first, singleRpc: first };
       if (matches.length === 1 && AWAITED_RECV_RE.test(prefix)) {
-        if (inFlight + 1 >= 2) return first;
-      } else if (++inFlight >= 2) return first;
+        if (inFlight + 1 >= 2) return { burst: first, singleRpc: first };
+      } else if (++inFlight >= 2) return { burst: first, singleRpc: first };
     }
   }
-  return null;
+  return { burst: null, singleRpc: inFlight === 1 ? first : null };
 }
 
 function lineNumberAt(source: string, index: number): number {
@@ -1319,7 +1346,11 @@ export function checkRpcSerialization(
   const violations: RpcBurstViolation[] = [];
   const errors: string[] = [];
 
-  for (const span of spans) {
+  const results = new Array<{ burst: string | null; singleRpc: string | null }>(spans.length);
+
+  // Evaluate inner-to-outer so single-RPC nested combinators propagate outstanding in-flight RPCs to parents.
+  for (let idx = spans.length - 1; idx >= 0; idx -= 1) {
+    const span = spans[idx];
     let argSlice: string;
     if (span.children.length === 0) {
       argSlice = masked.slice(span.openParen + 1, span.closeParen);
@@ -1330,14 +1361,26 @@ export function checkRpcSerialization(
         const inner = spans[childIdx];
         if (inner.start > cur) parts.push(masked.slice(cur, inner.start));
         const end = Math.min(span.closeParen, inner.closeParen + 1);
-        if (end > inner.start) parts.push(" ".repeat(end - inner.start));
+        const childRes = results[childIdx];
+        if (end > inner.start) {
+          if (!childRes.burst && childRes.singleRpc) {
+            parts.push(`${childRes.singleRpc}()`);
+          } else {
+            parts.push(" ".repeat(end - inner.start));
+          }
+        }
         cur = Math.max(cur, end);
       }
       if (cur < span.closeParen) parts.push(masked.slice(cur, span.closeParen));
       argSlice = parts.join("");
     }
-    const hitMethod = findBurstMethod(argSlice, span.start, rpcCallRe, byIdent, methodList[0]);
+    results[idx] = analyzeCombinatorArgs(argSlice, span.start, rpcCallRe, byIdent, methodList[0]);
+  }
+
+  for (let idx = 0; idx < spans.length; idx += 1) {
+    const hitMethod = results[idx].burst;
     if (hitMethod) {
+      const span = spans[idx];
       const line = lineNumberAt(source, span.start);
       const snippet = preview(source.slice(span.start, Math.min(span.closeParen + 1, span.start + 120)), 72);
       violations.push({ line, combinator: span.combinator, method: hitMethod, snippet });

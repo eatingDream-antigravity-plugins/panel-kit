@@ -593,6 +593,7 @@ export function App(
   let hostCtxChain: Promise<void> | null = null;
   let hostCtxRunning = false;
   let activeSyncGate: { promise: Promise<void>; release: () => void } | null = null;
+  let stylesHydrated = false;
 
   const isConnected = (): boolean => state.tag === "connected";
   const hasServerTools = (): boolean =>
@@ -607,7 +608,11 @@ export function App(
 
   const syncHostContext = (ctx: HostContext | null, delta?: Partial<HostContext>): DocumentTheme | null => {
     if (!ctx || typeof ctx !== "object") return null;
-    applyHostStyles(delta !== undefined ? delta.styles : ctx.styles, doc);
+    const stylesToApply = !stylesHydrated || delta === undefined ? ctx.styles : delta.styles;
+    if (stylesToApply) {
+      applyHostStyles(stylesToApply, doc);
+      if (doc?.documentElement) stylesHydrated = true;
+    }
     const deltaHasTheme =
       isRecord(delta) &&
       (delta.theme !== undefined ||
@@ -650,16 +655,22 @@ export function App(
     }
   };
 
-  const resetAttempt = (reason: string, bumpClose: boolean): void => {
+  const resetAttempt = (
+    reason: string,
+    bumpClose: boolean,
+    retryPromise: Promise<void> | null = null
+  ): void => {
     const closeEpoch = state.closeEpoch + (bumpClose ? 1 : 0);
     const attemptEpoch = state.attemptEpoch + 1;
+    const keepPromise = retryPromise ?? (state.tag === "connecting" ? state.promise : null);
     state =
-      !bumpClose && state.tag === "connecting"
-        ? { tag: "connecting", closeEpoch, attemptEpoch, promise: state.promise }
+      !bumpClose && keepPromise
+        ? { tag: "connecting", closeEpoch, attemptEpoch, promise: keepPromise }
         : { tag: "idle", closeEpoch, attemptEpoch };
     hostCaps = null;
     hostCtx = null;
     resolvedHostTheme = null;
+    stylesHydrated = false;
     hostCtxQueue = [];
     hostCtxChain = null;
     hostCtxRunning = false;
@@ -1120,7 +1131,7 @@ export function App(
         } catch (err) {
           lastErr = err;
           if (myCloseEpoch !== state.closeEpoch) throw new Error("Closed");
-          resetAttempt("Handshake retry", false);
+          resetAttempt("Handshake retry", false, p);
           if (attempt < maxRetries) {
             await new Promise<void>((resolve, reject) => {
               retryCancel = () => reject(new Error("Closed"));

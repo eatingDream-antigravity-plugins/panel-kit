@@ -406,6 +406,23 @@ fn run_swr_bfs(max_gen: u8, max_depth: usize, inject_broken_gen_fence: bool) -> 
     }
 }
 
+fn wait_flag(pair: &(Mutex<bool>, Condvar), label: &str) {
+    let (m, cv) = pair;
+    let mut g = m.lock().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !*g {
+        let rem = deadline
+            .checked_duration_since(Instant::now())
+            .filter(|d| !d.is_zero())
+            .unwrap_or_else(|| panic!("timed out waiting for {label}"));
+        let (next, res) = cv.wait_timeout(g, rem).unwrap();
+        g = next;
+        if res.timed_out() && !*g {
+            panic!("timed out waiting for {label}");
+        }
+    }
+}
+
 #[test]
 fn tier2_i2_swr_bounded_bfs_negative_self_test_and_production_replay() {
     // 1) Exhaustive BFS over clean SwrState model.
@@ -498,13 +515,7 @@ fn tier2_i2_swr_bounded_bfs_negative_self_test_and_production_replay() {
 
     // Step 1: RefreshStart
     cache.prewarm();
-    {
-        let (m, cv) = &*started;
-        let mut g = m.lock().unwrap();
-        while !*g {
-            g = cv.wait(g).unwrap();
-        }
-    }
+    wait_flag(&started, "replay loader start");
     // Step 2: SetValue(2)
     cache.set_value(2u8);
     let after_set = cache.get_or_trigger_refresh().expect("fresh set_value");
@@ -642,13 +653,7 @@ fn fc02_fc10_swr_backoff_respawn_stale_panic_max_stale_and_duration_max() {
         }),
     );
     panic_cache.prewarm();
-    {
-        let (m, cv) = &*panic_started;
-        let mut g = m.lock().unwrap();
-        while !*g {
-            g = cv.wait(g).unwrap();
-        }
-    }
+    wait_flag(&panic_started, "panic loader start");
     panic_cache.set_value(99u32);
     {
         let (m, cv) = &*panic_release;
@@ -704,13 +709,7 @@ fn fc02_fc10_swr_backoff_respawn_stale_panic_max_stale_and_duration_max() {
         }),
     );
     respawn_cache.prewarm();
-    {
-        let (m, cv) = &*r1_started;
-        let mut g = m.lock().unwrap();
-        while !*g {
-            g = cv.wait(g).unwrap();
-        }
-    }
+    wait_flag(&r1_started, "respawn loader start");
     respawn_cache.invalidate();
     let rc_waiter = respawn_cache.clone();
     let waiter = thread::spawn(move || rc_waiter.get_or_trigger_refresh());
