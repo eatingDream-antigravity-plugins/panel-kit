@@ -2361,4 +2361,170 @@ describe("agy-mcp-kit Sync Tooling (scripts/sync-kit.sh)", () => {
     assert.deepEqual(ctxEvents, ["zh-CN:dark", "fr:light"]);
     app.close();
   });
+
+  it("recovers fast from pre-load and async-host dropped ui/initialize probes without waiting for timeoutMs, tolerates late id:1 replies, and cleans up on close()", async () => {
+    // 1. Pre-load dropped ui/initialize recovers immediately after window "load" (not 5_000ms timeout)
+    const env1 = makeFakeEnv();
+    (env1.doc as { readyState?: string }).readyState = "interactive";
+    let hostListening1 = false;
+    const initIds1: number[] = [];
+    const notifs1: string[] = [];
+    const parent1: BridgeTargetWindow = {
+      postMessage(rawMsg: unknown) {
+        const msg = rawMsg as { method?: string; id?: number };
+        if (msg.method === "ui/initialize") {
+          initIds1.push(Number(msg.id));
+          if (!hostListening1) return; // dropped pre-load
+          setImmediate(() =>
+            env1.win.emit("message", {
+              source: parent1,
+              origin: "https://web.antigravity.example",
+              data: {
+                jsonrpc: "2.0",
+                id: msg.id,
+                result: {
+                  protocolVersion: LATEST_PROTOCOL_VERSION,
+                  hostCapabilities: { serverTools: {} },
+                  hostContext: { theme: "dark" },
+                },
+              },
+            })
+          );
+        } else if (typeof msg.method === "string") {
+          notifs1.push(msg.method);
+        }
+      },
+    };
+    env1.win.parent = parent1;
+    const app1 = App({ name: "web-race-1", version: "0.5.1" }, {}, { window: env1.win, document: env1.doc });
+    const t0 = Date.now();
+    const p1 = app1.connect({ retries: 2, retryDelayMs: 150, timeoutMs: 5_000 });
+    assert.equal(initIds1.length, 1, "initial ui/initialize sent immediately");
+    // Host attaches its iframe message listener when iframe load completes
+    hostListening1 = true;
+    (env1.doc as { readyState?: string }).readyState = "complete";
+    env1.win.emit("load", {});
+    await p1;
+    assert.ok(Date.now() - t0 < 500, "must recover on load instead of stalling 5_000ms");
+    assert.equal(initIds1.length, 2);
+    assert.deepEqual(notifs1, ["ui/notifications/initialized"]);
+    assert.equal(app1.isConnected(), true);
+    app1.close();
+
+    // 2. Post-load async host recovers via progressive non-destructive timer probe
+    const env2 = makeFakeEnv();
+    (env2.doc as { readyState?: string }).readyState = "complete";
+    let hostListening2 = false;
+    const initIds2: number[] = [];
+    const parent2: BridgeTargetWindow = {
+      postMessage(rawMsg: unknown) {
+        const msg = rawMsg as { method?: string; id?: number };
+        if (msg.method === "ui/initialize") {
+          initIds2.push(Number(msg.id));
+          if (!hostListening2) return;
+          setImmediate(() =>
+            env2.win.emit("message", {
+              source: parent2,
+              origin: "https://web.antigravity.example",
+              data: {
+                jsonrpc: "2.0",
+                id: msg.id,
+                result: {
+                  protocolVersion: LATEST_PROTOCOL_VERSION,
+                  hostCapabilities: { serverTools: {} },
+                },
+              },
+            })
+          );
+        }
+      },
+    };
+    env2.win.parent = parent2;
+    const app2 = App({ name: "web-race-2", version: "0.5.1" }, {}, { window: env2.win, document: env2.doc });
+    const t2 = Date.now();
+    const p2 = app2.connect({ retries: 0, timeoutMs: 5_000, initProbeDelaysMs: [25, 80] });
+    setTimeout(() => {
+      hostListening2 = true;
+    }, 10);
+    await p2;
+    assert.ok(Date.now() - t2 < 400, "must recover on fast timer probe instead of stalling 5_000ms");
+    assert.equal(initIds2.length, 2);
+    assert.equal(app2.isConnected(), true);
+    app2.close();
+
+    // 3. Slow host replying to id:1 AFTER probe id:2 was sent resolves cleanly with one initialized notif
+    const env3 = makeFakeEnv();
+    const seenIds3: number[] = [];
+    const notifs3: string[] = [];
+    const parent3: BridgeTargetWindow = {
+      postMessage(rawMsg: unknown) {
+        const msg = rawMsg as { method?: string; id?: number };
+        if (msg.method === "ui/initialize") {
+          seenIds3.push(Number(msg.id));
+          if (seenIds3.length === 2) {
+            const firstId = seenIds3[0];
+            const secondId = seenIds3[1];
+            // Reply to first id first, then also emit a late duplicate reply to second id
+            setImmediate(() => {
+              env3.win.emit("message", {
+                source: parent3,
+                origin: "https://slow.host.example",
+                data: {
+                  jsonrpc: "2.0",
+                  id: firstId,
+                  result: {
+                    protocolVersion: LATEST_PROTOCOL_VERSION,
+                    hostCapabilities: { serverTools: {} },
+                    hostContext: { theme: "dark" },
+                  },
+                },
+              });
+              env3.win.emit("message", {
+                source: parent3,
+                origin: "https://slow.host.example",
+                data: {
+                  jsonrpc: "2.0",
+                  id: secondId,
+                  result: {
+                    protocolVersion: LATEST_PROTOCOL_VERSION,
+                    hostCapabilities: { serverTools: {} },
+                    hostContext: { theme: "light" },
+                  },
+                },
+              });
+            });
+          }
+        } else if (typeof msg.method === "string") {
+          notifs3.push(msg.method);
+        }
+      },
+    };
+    env3.win.parent = parent3;
+    const app3 = App({ name: "slow-host-3", version: "0.5.1" }, {}, { window: env3.win, document: env3.doc });
+    await app3.connect({ timeoutMs: 2_000, initProbeDelaysMs: [15, 60] });
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(seenIds3.length, 2);
+    assert.deepEqual(notifs3, ["ui/notifications/initialized"]);
+    assert.equal(app3.getHostContext()?.theme, "dark", "late duplicate probe reply must be ignored");
+    app3.close();
+
+    // 4. close() cancels pending load listener and all probe timers cleanly
+    const env4 = makeFakeEnv();
+    (env4.doc as { readyState?: string }).readyState = "interactive";
+    let initCount4 = 0;
+    const parent4: BridgeTargetWindow = {
+      postMessage(rawMsg: unknown) {
+        const msg = rawMsg as { method?: string };
+        if (msg.method === "ui/initialize") initCount4 += 1;
+      },
+    };
+    env4.win.parent = parent4;
+    const app4 = App({ name: "close-probe-4", version: "0.5.1" }, {}, { window: env4.win, document: env4.doc });
+    const p4 = app4.connect({ timeoutMs: 5_000, initProbeDelaysMs: [15, 35] });
+    app4.close();
+    await assert.rejects(() => p4, /Closed/);
+    env4.win.emit("load", {});
+    await new Promise((r) => setTimeout(r, 60));
+    assert.equal(initCount4, 1, "close() must cancel load listener and all probe timers");
+  });
 });
