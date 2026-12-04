@@ -12,6 +12,9 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    ignore:
+      # Pinned to =1.8.0 for Rust MSRV 1.75 compatibility.
+      - dependency-name: "proptest"
     groups:
       cargo-dependencies:
         patterns:
