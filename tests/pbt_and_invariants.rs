@@ -1400,3 +1400,71 @@ fn tier3_i3_fc08_test_guard_caller_site_and_runtime_env() {
 
     tel.emit();
 }
+
+#[test]
+fn tier3_i4_minimal_dependencies_and_zero_outbound_network() {
+    let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let cargo_toml =
+        std::fs::read_to_string(manifest_dir.join("Cargo.toml")).expect("read Cargo.toml");
+
+    // Parse [dependencies], [dependencies.<crate>], and [target.*.dependencies] strictly;
+    // only serde and serde_json are permitted (dev-dependencies and build-dependencies excluded).
+    let mut in_deps = false;
+    let mut runtime_deps = Vec::new();
+    for raw_line in cargo_toml.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if line.starts_with('[') {
+            let header = line.split('#').next().unwrap_or(line).trim();
+            if let Some(sub) = header
+                .strip_prefix("[dependencies.")
+                .and_then(|s| s.strip_suffix(']'))
+            {
+                runtime_deps.push(sub.split('.').next().unwrap_or(sub).trim().to_string());
+                in_deps = false;
+            } else if header.starts_with("[target.") && header.contains(".dependencies.") {
+                if let Some(after) = header.split(".dependencies.").nth(1) {
+                    let sub = after.trim_end_matches(']');
+                    runtime_deps.push(sub.split('.').next().unwrap_or(sub).trim().to_string());
+                }
+                in_deps = false;
+            } else {
+                in_deps = header == "[dependencies]"
+                    || (header.starts_with("[target.") && header.ends_with(".dependencies]"));
+            }
+            continue;
+        }
+        if in_deps {
+            if let Some((key, _)) = line.split_once('=') {
+                runtime_deps.push(key.trim().to_string());
+            }
+        }
+    }
+    runtime_deps.sort();
+    runtime_deps.dedup();
+    assert_eq!(
+        runtime_deps,
+        vec!["serde".to_string(), "serde_json".to_string()],
+        "runtime [dependencies] must stay minimal (serde + serde_json only)"
+    );
+
+    // Verify src/*.rs contain zero outbound network primitives.
+    let forbidden = ["TcpStream", "UdpSocket", "reqwest", "ureq", "hyper"];
+    for entry in std::fs::read_dir(manifest_dir.join("src")).expect("read src/") {
+        let path = entry.expect("dir entry").path();
+        if path.extension().and_then(|s| s.to_str()) != Some("rs") {
+            continue;
+        }
+        let body = std::fs::read_to_string(&path).expect("read rs");
+        for tok in forbidden {
+            assert!(
+                !body.contains(tok),
+                "{} must not contain outbound network token `{}`",
+                path.display(),
+                tok
+            );
+        }
+    }
+}
