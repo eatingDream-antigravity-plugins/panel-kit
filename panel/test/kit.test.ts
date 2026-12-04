@@ -2527,4 +2527,14 @@ describe("agy-mcp-kit Sync Tooling (scripts/sync-kit.sh)", () => {
     await new Promise((r) => setTimeout(r, 60));
     assert.equal(initCount4, 1, "close() must cancel load listener and all probe timers");
   });
+
+  it("panel sources contain zero outbound network primitives", () => {
+    const panelDir = new URL("..", import.meta.url);
+    for (const file of ["bridge.ts", "guard.ts"]) {
+      const src = fs.readFileSync(new URL(file, panelDir), "utf8");
+      for (const forbidden of [/\bfetch\s*\(/, /\bXMLHttpRequest\b/, /\bWebSocket\b/, /\bEventSource\b/]) {
+        assert.doesNotMatch(src, forbidden, `panel/${file} must not use outbound network primitive ${forbidden}`);
+      }
+    }
+  });
 });

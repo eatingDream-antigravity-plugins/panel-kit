@@ -1,15 +1,8 @@
 # AGENTS.md
 
-Guidance for AI coding agents working in `agy-mcp-kit` (**Panel Kit**). See [llms.txt](llms.txt) and [docs/ai-guide.md](docs/ai-guide.md) for API details and sync flags. Humans: see [README.md](README.md).
+Guidance for AI coding agents working in `agy-mcp-kit` (**Panel Kit**). API & sync flags: [llms.txt](llms.txt) and [docs/ai-guide.md](docs/ai-guide.md). Humans: [README.md](README.md).
 
-## Architecture
-
-- `src/` (`lib.rs`, `mcp_protocol.rs`, `swr_cache.rs`, `html_boot.rs`, `test_guard.rs`) — Zero-bloat Rust MCP runtime primitives (`serde` + `serde_json` only; MSRV 1.75).
-- `panel/` (`tokens.css`, `bridge.ts`, `guard.ts`, `test/kit.test.ts`) — Lucid Indigo dark-first panel tokens, strict `PostMessage` bridge, and browserless CSP/size/i18n guard.
-- `scripts/sync-kit.sh`, `kit-manifest.json` — Standalone vendor copy/update sync and byte-parity drift check (`--check`, `--panel`, `--files`, `--map`).
-- `scripts/check_sanitized.sh`, `.github/sanitize-patterns.txt` — Redacted POSIX ERE sanitization guard synced across plugins.
-
-## Build, Test & Security Gates (run before every PR)
+## Build, Test & Hygiene Gates
 
 ```sh
 cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings && RUSTDOCFLAGS="-D warnings" cargo doc --locked --no-deps && cargo test --locked
@@ -17,14 +10,14 @@ npm ci --ignore-scripts && npm run typecheck && npm test
 ./scripts/check_sanitized.sh
 ```
 
-MSRV check (CI runs Rust `1.75.0`):
+MSRV check (CI tests Rust `1.75.0`):
+
 ```sh
 cargo +1.75.0 check --locked --all-targets
 ```
 
 ## Invariants
 
-- Keep runtime dependencies minimal (`serde`, `serde_json`) with zero outbound network calls in Rust or `panel/` code.
-- Keep `panel/bridge.ts` strict on `ev.source === window.parent` and locked `targetOrigin`; keep `panel/guard.ts` enforcing `<= 10 MiB` (`10,485,760 B` SEP-1865 limit; `5 MiB` warn) single-script CSP and EN/ZH parity (`checkI18nParity`, `checkEnNoCjk`).
-- Keep `src/test_guard.rs` blocking live OS, display, browser, or billed cloud side effects during tests (`AGY_TEST_GUARD_DENY=1`).
-- Never commit personal paths, tokens, or emails (`./scripts/check_sanitized.sh` must exit 0).
+- **Zero-bloat & zero-network**: Runtime Cargo dependencies are strictly `serde` and `serde_json` with zero outbound network calls in `src/` or `panel/` (enforced by tests). Keep MSRV `1.75` clean and zero dev-dependency leakage into vendored `src/*.rs`.
+- **Bridge & guard security**: Keep `panel/bridge.ts` strict on `ev.source === window.parent` and locked `targetOrigin`; keep `panel/guard.ts` enforcing `<= 10 MiB` SEP-1865 single-script CSP and EN/ZH parity (`checkI18nParity`, `checkEnNoCjk`).
+- **Host test isolation & sanitization**: Keep `src/test_guard.rs` (`AGY_TEST_GUARD_DENY=1`) blocking live OS/display/browser/billed cloud side effects in tests, and `./scripts/check_sanitized.sh` exiting 0.
