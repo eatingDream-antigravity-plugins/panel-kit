@@ -1895,12 +1895,12 @@ describe("agy-mcp-kit Panel QA Gate (guard.ts) & tokens.css", () => {
 });
 
 describe("agy-mcp-kit Sync Tooling (scripts/sync-kit.sh)", () => {
-  it("syncs kit files with MIT LICENSE, merges selective syncs without sha256 fields, and rejects path traversal/symlinks", () => {
+  it("syncs kit files with LICENSE, merges selective syncs without sha256 fields, and rejects path traversal/symlinks", () => {
     const tmpRepo = fs.mkdtempSync(path.join(os.tmpdir(), "agy-kit-sync-test-"));
     try {
       const syncScript = path.join(REPO_ROOT, "scripts", "sync-kit.sh");
 
-      // Sync selected files into temp target repo (MIT LICENSE auto-included)
+      // Sync selected files into temp target repo (LICENSE auto-included)
       execFileSync(
         "bash",
         [syncScript, "--files", "src/test_guard.rs,panel/tokens.css,panel/guard.ts", tmpRepo],

@@ -11,7 +11,7 @@ Panel Kit is the small bridge, theme, and build setup these plugins use to ship 
 [![CI](https://img.shields.io/github/actions/workflow/status/eatingDream-antigravity-plugins/panel-kit/ci.yml?branch=main&style=flat-square&label=CI&color=12151E&labelColor=181C28)](https://github.com/eatingDream-antigravity-plugins/panel-kit/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/eatingDream-antigravity-plugins/panel-kit?style=flat-square&color=12151E&labelColor=181C28)](https://github.com/eatingDream-antigravity-plugins/panel-kit/releases)
 ![Rust 1.75+](https://img.shields.io/badge/Rust-1.75%2B-12151E?style=flat-square&logo=rust&logoColor=F2F4F8)
-[![License: MIT](https://img.shields.io/badge/license-MIT-2952CC?style=flat-square)](LICENSE)
+[![License: MITNC-1.0](https://img.shields.io/badge/license-MITNC--1.0-2952CC?style=flat-square)](LICENSE)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/architecture-dark.svg" />
@@ -95,4 +95,4 @@ All Rust signatures, JS bridge options, `checkI18nParity` / `checkEnNoCjk` APIs,
 
 ## License
 
-[MIT](LICENSE)
+[MITNC-1.0](LICENSE)
