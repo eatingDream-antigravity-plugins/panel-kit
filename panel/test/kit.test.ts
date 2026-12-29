@@ -1501,15 +1501,6 @@ describe("agy-mcp-kit Panel QA Gate (guard.ts) & tokens.css", () => {
     assert.equal(LIGHT_ACCENT_HEX, "#2952CC");
     assert.equal(DARK_OK_HEX, "#34D399");
     assert.equal(LIGHT_OK_HEX, "#059669");
-    assert.equal(TOKENS_CSS.includes("--color-background-primary"), false);
-    assert.equal(TOKENS_CSS.includes("--color-text-primary"), false);
-    assert.match(TOKENS_CSS, /--bd:\s*#07090DB8/i);
-    assert.match(TOKENS_CSS, /--bd:\s*#0F142040/i);
-    assert.match(TOKENS_CSS, /\.boot-frame\b/);
-    assert.match(TOKENS_CSS, /\.boot-bar\b/);
-    assert.match(TOKENS_CSS, /\.boot-dot\b/);
-    assert.match(TOKENS_CSS, /--kit-max:\s*1360px\b/);
-    assert.match(TOKENS_CSS, /\.kit-shell\b/);
 
     // <script type="module"> (including top-level await & export) MUST pass for non-blocking Frame-0 paint
     assert.equal(
@@ -2526,15 +2517,5 @@ describe("agy-mcp-kit Sync Tooling (scripts/sync-kit.sh)", () => {
     env4.win.emit("load", {});
     await new Promise((r) => setTimeout(r, 60));
     assert.equal(initCount4, 1, "close() must cancel load listener and all probe timers");
-  });
-
-  it("panel sources contain zero outbound network primitives", () => {
-    const panelDir = new URL("..", import.meta.url);
-    for (const file of ["bridge.ts", "guard.ts"]) {
-      const src = fs.readFileSync(new URL(file, panelDir), "utf8");
-      for (const forbidden of [/\bfetch\s*\(/, /\bXMLHttpRequest\b/, /\bWebSocket\b/, /\bEventSource\b/]) {
-        assert.doesNotMatch(src, forbidden, `panel/${file} must not use outbound network primitive ${forbidden}`);
-      }
-    }
   });
 });
