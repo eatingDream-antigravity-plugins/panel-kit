@@ -1449,4 +1449,22 @@ fn tier3_i4_minimal_dependencies_and_zero_outbound_network() {
         vec!["serde".to_string(), "serde_json".to_string()],
         "runtime [dependencies] must stay minimal (serde + serde_json only)"
     );
+
+    // Verify src/*.rs contain zero outbound network primitives.
+    let forbidden = ["TcpStream", "UdpSocket", "reqwest", "ureq", "hyper"];
+    for entry in std::fs::read_dir(manifest_dir.join("src")).expect("read src/") {
+        let path = entry.expect("dir entry").path();
+        if path.extension().and_then(|s| s.to_str()) != Some("rs") {
+            continue;
+        }
+        let body = std::fs::read_to_string(&path).expect("read rs");
+        for tok in forbidden {
+            assert!(
+                !body.contains(tok),
+                "{} must not contain outbound network token `{}`",
+                path.display(),
+                tok
+            );
+        }
+    }
 }
